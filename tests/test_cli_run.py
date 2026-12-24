@@ -126,15 +126,17 @@ def test_config_dispatch_keeps_factory_and_optimizer_independent(monkeypatch, tm
         "factory_kwargs": {},
     }
     config.write_text(json.dumps(payload), encoding="utf-8")
-    seen: list[str] = []
-    monkeypatch.setattr(material_runner, "main", lambda argv: seen.extend(argv))
+    seen = []
+    monkeypatch.setattr(material_runner, "execute", lambda args, prepared: seen.append((args, prepared)))
     monkeypatch.setattr(sys, "argv", ["phoneb", "run", str(config), "--execute"])
     assert main() == 0
-    assert seen[seen.index("--factory") + 1] == "phoneb.backends:make_ase_cp2k_factory"
-    assert seen[seen.index("--optimizer") + 1] == "SplitFIRE"
-    assert seen[seen.index("--image-workers") + 1] == "2"
-    assert seen[seen.index("--backend-label") + 1] == "cp2k"
-    assert json.loads(seen[seen.index("--parameters-json") + 1]) == {"cutoff_ry": 400}
+    (args, prepared), = seen
+    assert args.factory == "phoneb.backends:make_ase_cp2k_factory"
+    assert args.optimizer == "SplitFIRE"
+    assert args.image_workers == 2
+    assert args.backend_label == "cp2k"
+    assert prepared.config.calculator["parameters"] == {"cutoff_ry": 400}
+    assert len(prepared.images) == payload["n_images"]
 
 
 def test_documented_ase_cli_quickstart_is_runnable(monkeypatch, tmp_path, capsys):

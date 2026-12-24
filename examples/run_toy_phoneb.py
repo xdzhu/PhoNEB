@@ -19,7 +19,7 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from phoneb import interpolate_vcneb, run_vcneb
+from phoneb import interpolate, relax
 from phoneb.core import deformation_from_cell
 
 
@@ -101,7 +101,7 @@ def main() -> None:
 
     initial = make_endpoint(0.25, 0.0)
     final = make_endpoint(0.75, 0.25)
-    images = interpolate_vcneb(initial, final, n_images=7, align_cells=False)
+    images = interpolate(initial, final, n_images=7, align_cells=False)
 
     # Start slightly off the exact MEP so the relaxation has work to do.
     for index, image in enumerate(images[1:-1], start=1):
@@ -113,8 +113,8 @@ def main() -> None:
     for image in images:
         image.calc = ToyPhaseTransition(reference_cell)
 
-    chain, _ = run_vcneb(
-        images,
+    run = relax(
+        images, cell="unfixed",
         k=0.15,
         climb=True,
         optimizer="FIRE",
@@ -124,6 +124,7 @@ def main() -> None:
         trajectory=out / "toy-phoneb.traj",
         snapshot_dir=out / "snapshots",
     )
+    chain = run.band
     chain.write_chain(out / "final-chain.traj")
     chain.plot_band(out / "toy-band.png")
     barrier, delta = chain.barrier()

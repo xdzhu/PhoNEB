@@ -23,8 +23,9 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from phoneb import (
-    phonon_path_work,
+from phoneb.path_work import phonon_path_work
+from phoneb.path import read_chain_trajectory
+from phoneb.phonons import (
     diagonalize_gamma_modes,
     force_constants_to_eV_per_A2,
     gamma_modes_from_phonopy_eigenpairs,
@@ -32,9 +33,10 @@ from phoneb import (
     load_gamma_force_constants,
     load_phonopy_gamma_eigenpairs,
     project_displacements_onto_gamma_modes,
-    read_chain_trajectory,
     tangent_mode_overlaps,
-    mode_contribution_fractions,
+)
+from phoneb.analysis import (
+    amplitude_weights,
     path_reaction_coordinate,
     dominant_mode_indices,
 )
@@ -243,7 +245,7 @@ def make_report(
     coordinates = project_displacements_onto_gamma_modes(displacements, modes)
     overlaps = tangent_mode_overlaps(coordinates)
     reaction_coordinate, segment_lengths = path_reaction_coordinate(images)
-    contribution_fractions = mode_contribution_fractions(coordinates)
+    contribution_fractions = amplitude_weights(coordinates)
     translation_mask = np.zeros(len(modes.frequencies_cm1), dtype=bool)
     minimum_translation_overlap = None
     if not include_translations:

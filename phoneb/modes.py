@@ -476,7 +476,11 @@ def direction_basis_conflicts(
     }
 
 
+basis = build_mode_basis
+project = project_path_onto_modes
+
 __all__ = [
+    "basis", "project",
     "Mode",
     "mode_guided_path",
     "project_path_onto_modes",

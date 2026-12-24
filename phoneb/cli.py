@@ -10,7 +10,7 @@ import shutil
 import sys
 
 from .backends import backend_capability_matrix, get_backend_spec
-from .config import RunConfig, prepare_run
+from .config import RunConfig, prepare, prepare_run
 from .optimizer_registry import optimizer_capability_matrix
 from .version import __version__
 
@@ -25,15 +25,8 @@ _CONFIG_TEMPLATE = {
     "fmax_ev_per_angstrom": 0.10,
     "k": 0.20,
     "pressure_gpa": 0.0,
-    "cell_mode": "full",
-    "cell_interpolation": "log_strain",
+    "cell": "unfixed",
     "mapping": "auto",
-    "mic": True,
-    "align_cells": True,
-    "align_translation": True,
-    "minimum_distance": None,
-    "maximum_deformation": None,
-    "climb": False,
     "optimizer": "FIRE",
     "steps": 300,
     "image_workers": 0,
@@ -144,6 +137,7 @@ def _validate_config(path: str) -> int:
     print(
         f"valid PhoNEB config: backend={config.backend}, "
         f"n_images={config.n_images}, fmax={config.fmax_ev_per_angstrom:g} eV/A, "
+        f"cell={config.cell}, fixed_axes={config.fixed_axes}, "
         f"mapping={config.mapping}, cell_interpolation={config.cell_interpolation}"
     )
     return 0
@@ -152,11 +146,12 @@ def _validate_config(path: str) -> int:
 def _prepare_config(path: str) -> int:
     config, report_path = prepare_run(path)
     print(f"prepared calculator-free path: {config.workdir / 'initial-phoneb.traj'}")
+    print(f"cell={config.cell}, fixed_axes={config.fixed_axes}")
     print(f"wrote preflight report: {report_path}")
     return 0
 
 
-def _run_config(path: str, *, full_summary: bool = False) -> int:
+def _run_config(path: str, *, full_summary: bool = False, strict: bool = False) -> int:
     """Execute the packaged material runner from an explicit reviewed config."""
 
     config = RunConfig.from_file(path)
@@ -176,62 +171,10 @@ def _run_config(path: str, *, full_summary: bool = False) -> int:
     factory_kwargs = calculator.get("factory_kwargs", {})
     if set(factory_kwargs) & {"parameters", "command"}:
         raise ValueError("factory_kwargs must not override parameters or command")
-    if config.workdir.exists() and (
-        any(config.workdir.glob("image_[0-9]*"))
-        or any((config.workdir / name).exists() for name in (
-            "phoneb.opt.log", "phoneb.traj", "phoneb_summary.json", "ase_static_summary.json",
-            "image_cache", "snapshots",
-        ))
-    ):
-        raise FileExistsError("workdir contains a previous execution; choose a new workdir or use the explicit resume driver")
-    prepare_run(path)
-    argv = [
-        "--initial", str(config.initial), "--final", str(config.final),
-        "--workdir", str(config.workdir), "--n-images", str(config.n_images),
-        "--fmax", str(config.fmax_ev_per_angstrom), "--steps", str(config.steps),
-        "--k", str(config.k), "--pressure-gpa", str(config.pressure_gpa),
-        "--cell-mode", config.cell_mode, "--optimizer", config.optimizer,
-        "--image-workers", str(config.image_workers),
-        "--image-retries", str(config.image_retries),
-        "--candidate-step-retries", str(config.candidate_step_retries),
-        "--cell-interpolation", config.cell_interpolation,
-        "--mapping", config.mapping,
-        "--backend-label", config.backend,
-        "--summary-format", "json" if full_summary else "brief",
-        "--config-source", str(Path(path).resolve()),
-        "--parameters-json", json.dumps(calculator.get("parameters", {})),
-        "--factory-kwargs-json", json.dumps(factory_kwargs),
-    ]
-    argv += ["--factory" if kind == "factory" else "--calculator", symbol]
-    if command:
-        argv += ["--command", command]
-    if config.mic:
-        argv.append("--mic")
-    if not config.align_cells:
-        argv.append("--no-align-cells")
-    if config.clamped_allow_tilt is not None:
-        argv += ["--clamped-allow-tilt", str(config.clamped_allow_tilt).lower()]
-    if config.align_translation:
-        argv.append("--align-translation")
-    if config.climb:
-        argv.append("--climb")
-    for name, value in (
-        ("--climb-after", config.climb_after),
-        ("--minimum-distance", config.minimum_distance),
-        ("--maximum-deformation", config.maximum_deformation),
-        ("--minimum-endpoint-separation", config.minimum_endpoint_separation),
-        ("--maximum-cell-step", config.maximum_cell_step),
-        ("--maxstep", config.maxstep),
-        ("--endpoint-static-summary", config.endpoint_static_summary),
-        ("--cell-scale", config.cell_scale_A),
-        ("--clamped-plane-reference", config.clamped_plane_reference),
-    ):
-        if value is not None:
-            argv += [name, str(value)]
-    from .material_runner import main as run_material
+    from .material_runner import execute_config
 
-    run_material(argv)
-    return 0
+    summary = execute_config(prepare(config), source=Path(path).resolve(), full_summary=full_summary)
+    return 3 if strict and not summary["converged"] else 0
 
 
 def build_parser(prog: str = "phoneb") -> argparse.ArgumentParser:
@@ -244,6 +187,7 @@ def build_parser(prog: str = "phoneb") -> argparse.ArgumentParser:
     parser.add_argument("--version", action="version", version=__version__)
     subparsers = parser.add_subparsers(dest="command")
 
+    subparsers.add_parser("demo", help="compare three analytic barriers on a two-atom model")
     backends = subparsers.add_parser(
         "backends", help="list calculator backends and their PhoNEB status"
     )
@@ -280,6 +224,7 @@ def build_parser(prog: str = "phoneb") -> argparse.ArgumentParser:
     )
     run.add_argument("path", nargs="?", default=config_name)
     run.add_argument("--execute", action="store_true", help="acknowledge this may launch external calculators")
+    run.add_argument("--strict", action="store_true", help="exit 3 on an unconverged result")
     run.add_argument("--full-summary", action="store_true", help="print full JSON instead of the brief result line")
     return parser
 
@@ -291,6 +236,10 @@ def main(prog: str = "phoneb") -> int:
         parser.print_help()
         return 0
     try:
+        if args.command == "demo":
+            from .demo import main as demo
+            demo()
+            return 0
         if args.command == "backends":
             return _print_backends(args.json)
         if args.command == "optimizers":
@@ -306,8 +255,8 @@ def main(prog: str = "phoneb") -> int:
         if args.command == "run":
             if not args.execute:
                 raise ValueError("run requires --execute; use prepare for calculator-free validation")
-            return _run_config(args.path, full_summary=args.full_summary)
-    except (FileExistsError, OSError, ValueError, json.JSONDecodeError) as exc:
+            return _run_config(args.path, full_summary=args.full_summary, strict=args.strict)
+    except (OSError, ValueError, RuntimeError) as exc:
         print(f"{prog}: {exc}", file=sys.stderr)
         return 2
     return 0

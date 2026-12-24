@@ -419,7 +419,11 @@ def load_gamma_force_constants(path: str | Path) -> tuple[Array, Array]:
         return np.asarray(data["force_constants"], dtype=float), np.asarray(data["masses_amu"], dtype=float)
 
 
+project = project_displacements_onto_gamma_modes
+diagonalize = diagonalize_gamma_modes
+
 __all__ = [
+    "project", "diagonalize",
     "GammaModes",
     "PhonopyGammaEigenpairs",
     "anchored_gamma_axis_weights",
@@ -436,3 +440,89 @@ __all__ = [
     "tangent_mode_overlaps",
     "translation_basis",
 ]
+
+
+def _mode_groups(modes, groups, tol):
+    from collections.abc import Mapping
+
+    if not np.isfinite(tol) or tol < 0:
+        raise ValueError("frequency tolerance must be finite and nonnegative")
+    acoustic, _ = identify_acoustic_modes(modes.eigenvectors, modes.masses_amu)
+    freq = modes.frequencies_cm1
+    optical = sorted(set(range(len(freq))) - set(acoustic), key=freq.__getitem__)
+    blocks = []
+    for i in optical:
+        if not blocks or freq[i] - freq[blocks[-1][-1]] > tol:
+            blocks.append([])
+        blocks[-1].append(i)
+    if groups is None:
+        groups = {"m" + "_".join(map(str, block)): block for block in blocks}
+    if not isinstance(groups, Mapping):
+        raise ValueError("groups must map names to optical mode indices")
+    result, used = {}, set(acoustic)
+    for name, indices in groups.items():
+        indices = list(indices)
+        if (not isinstance(name, str) or not name.strip() or name != name.strip()
+                or name in {"other", "acoustic", "translation", "cell"}):
+            raise ValueError("invalid or reserved group name")
+        if not indices or any(isinstance(i, (bool, np.bool_)) or
+                              not isinstance(i, (int, np.integer)) or i not in optical
+                              for i in indices):
+            raise ValueError("supply nonempty groups of zero-based optical mode indices")
+        if len(set(indices)) != len(indices) or used.intersection(indices):
+            raise ValueError("overlapping mode groups")
+        if any(set(block).intersection(indices) and not set(block).issubset(indices)
+               for block in blocks):
+            raise ValueError("keep each degenerate multiplet in one group")
+        result[name] = list(map(int, indices))
+        used.update(indices)
+    remaining = sorted(set(optical) - used)
+    if remaining:
+        result["other"] = remaining
+    result["acoustic"] = acoustic.tolist()
+    return result
+
+
+def _subspace(images, reference, modes, selected, boundary, *,
+              complete_endpoint=False, degeneracy_cm1=0.1):
+    """Combine selected Gamma displacements with a fixed mechanical boundary."""
+    from .continuous_projection import continuous_reference_coordinates
+
+    if len(images) < 3 or not len(reference) == modes.n_atoms:
+        raise ValueError("need matching reference modes and at least three images")
+    if not isinstance(complete_endpoint, bool):
+        raise ValueError("explicit boolean cell and endpoint policies required")
+    masses = modes.masses_amu
+    if any(len(a) != len(reference) or not np.allclose(
+            a.get_masses(), masses, rtol=1e-4, atol=1e-6) for a in [reference, *images]):
+        raise ValueError("phonon, reference and image masses must agree")
+    chart = continuous_reference_coordinates(images, reference)
+    initial = images[0].cell.array
+    selected = list(selected)
+    ids = _mode_groups(modes, {"selected": selected} if selected else {}, degeneracy_cm1)
+    selected = ids.get("selected", [])
+    root = np.sqrt(masses)[:, None]
+    rigid = translation_basis(masses)
+    vecs = modes.eigenvectors[:, selected]
+    projected = vecs - rigid @ (rigid.T @ vecs)
+    if selected and np.linalg.matrix_rank(projected, tol=1.e-10) != len(selected):
+        raise ValueError("selected optical modes are linearly dependent")
+    optical, _ = np.linalg.qr(projected)
+    basis = np.column_stack([rigid, optical])
+    u = chart["displacements_A"]
+    delta = ((u[-1] - u[0]) * root).ravel()
+    residual = delta - basis @ (basis.T @ delta)
+    distance = float(np.linalg.norm(residual))
+    added = distance > 1e-10
+    if added and not complete_endpoint:
+        raise ValueError(f"endpoint outside selected modes by {distance:.6g} sqrt(amu) A")
+    if added:
+        basis = np.column_stack([basis, residual / distance])
+    # VCNEB uses unweighted Cartesian rows in the initial cell. A direct
+    # sum keeps strain independent of every selected atomic amplitude.
+    transform = np.linalg.solve(reference.cell.array, initial)
+    rows = basis.T.reshape(-1, len(masses), 3) / root
+    atomic = (rows @ transform).reshape(basis.shape[1], -1).T
+    info = dict(selected=selected, internal_rank=atomic.shape[1] - 3, **boundary.report(),
+                endpoint_completed=added, endpoint_residual_sqrt_amu_A=distance)
+    return boundary.options(len(reference), atomic), info

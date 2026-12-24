@@ -12,7 +12,9 @@ import numpy as np
 from ase.io import read, write
 
 from .backends import get_backend_spec
-from .core import interpolate_vcneb, path_geometry_diagnostics
+from .path import interpolate, validate_path_geometry
+from .band import CellBoundary, cell_options
+from .workflow import prepare_stages, resolve_climb
 from .epitaxial_boundary import _load_clamped_run_boundary, _validate_clamped_run_options
 from .optimizer_registry import get_optimizer_spec
 from .provenance import endpoint_structure_record
@@ -61,18 +63,21 @@ class RunConfig:
     fmax_ev_per_angstrom: float = 0.10
     k: float = 0.20
     pressure_gpa: float = 0.0
-    cell_mode: str = "full"
+    cell: str | None = None
+    fixed_axes: str | None = None
+    allow_tilt: bool = False
+    cell_mode: str | None = None
     cell_scale_A: float | None = None
     clamped_plane_reference: Path | None = None
     clamped_allow_tilt: bool | None = None
-    cell_interpolation: str = "log_strain"
+    cell_interpolation: str | None = None
     mapping: str = "auto"
     mic: bool = True
-    align_cells: bool = True
+    align_cells: bool | None = None
     align_translation: bool = True
     minimum_distance: float | None = None
     maximum_deformation: float | None = None
-    climb: bool = False
+    climb: bool | None = None
     climb_after: int | None = None
     optimizer: str = "FIRE"
     steps: int = 300
@@ -83,11 +88,35 @@ class RunConfig:
     maximum_cell_step: float | None = None
     minimum_endpoint_separation: float | None = None
     endpoint_static_summary: Path | None = None
+    release: dict | None = None
     calculator: Mapping[str, object] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         get_backend_spec(self.backend)
-        get_optimizer_spec(self.optimizer)
+        object.__setattr__(self, "optimizer", get_optimizer_spec(self.optimizer).name)
+        if self.release is not None and self.climb is False:
+            raise ValueError("release always runs CI. Remove climb or set it true")
+        object.__setattr__(self, "climb", resolve_climb(
+            True if self.release is not None else self.climb, self.climb_after))
+        if self.release is not None:
+            spec = self.release
+            required = {"reference", "phonopy_npz", "stages"}
+            if (not isinstance(spec, dict) or not required.issubset(spec)
+                    or set(spec) - required - {"complete_endpoint", "pre_fmax", "pre_steps"}):
+                raise ValueError("release requires reference, phonopy_npz and stages")
+            for name in ("reference", "phonopy_npz"):
+                _text(spec[name], name)
+            if not isinstance(spec["stages"], list) or not spec["stages"] or any(
+                stage != "all" and not isinstance(stage, list) for stage in spec["stages"]
+            ):
+                raise ValueError("provide release.stages as cumulative lists ending optionally in 'all'")
+            _boolean(spec.get("complete_endpoint", False), "complete_endpoint")
+            pre_tol = _number(spec.get("pre_fmax", .1), "pre_fmax")
+            if not math.isfinite(pre_tol) or pre_tol <= 0 or _integer(spec.get("pre_steps", 50), "pre_steps") <= 0:
+                raise ValueError("positive pre_fmax and pre_steps required")
+            if (self.optimizer != "FIRE" or self.climb_after is not None or self.clamped_plane_reference
+                    or self.maximum_cell_step is not None or self.candidate_step_retries):
+                raise ValueError("release uses ordinary + climbing FIRE. Use fixed_axes for partial cells.")
         if self.n_images < 3:
             raise ValueError("n_images must include two endpoints and one interior image")
         if not math.isfinite(self.fmax_ev_per_angstrom) or self.fmax_ev_per_angstrom <= 0:
@@ -96,16 +125,27 @@ class RunConfig:
             raise ValueError("k must be finite and positive")
         if not math.isfinite(self.pressure_gpa):
             raise ValueError("pressure_gpa must be finite")
-        if self.cell_mode not in {"full", "fixed"}:
-            raise ValueError("cell_mode must be 'full' or 'fixed'")
-        if self.cell_mode == "fixed" and self.pressure_gpa != 0.0:
-            raise ValueError("fixed-cell NEB requires zero pressure_gpa")
+        if self.cell_mode is not None and self.cell is not None:
+            raise ValueError("specify cell or legacy cell_mode, not both")
+        if self.cell_mode not in (None, "full", "fixed"):
+            raise ValueError("legacy cell_mode must be full or fixed")
+        choice = self.cell if self.cell is not None else ("fixed" if self.cell_mode == "fixed" else "unfixed")
+        cell = cell_options(choice, self.fixed_axes, self.allow_tilt, self.pressure_gpa)
+        object.__setattr__(self, "cell", cell)
+        if self.clamped_plane_reference is not None and (self.fixed_axes or cell == "fixed"):
+            raise ValueError("choose fixed_axes or a clamped-plane reference")
+        if self.align_cells is None:
+            object.__setattr__(self, "align_cells", not self.fixed_axes)
+        if self.cell_interpolation is None:
+            object.__setattr__(self, "cell_interpolation", "linear" if self.fixed_axes else "log_strain")
+        if self.fixed_axes and (self.align_cells or self.cell_interpolation != "linear"):
+            raise ValueError("fixed_axes requires align_cells false and linear cell_interpolation")
         if self.cell_interpolation not in {"linear", "log_strain"}:
             raise ValueError("cell_interpolation must be 'linear' or 'log_strain'")
         _boolean(self.align_cells, "align_cells")
         _validate_clamped_run_options(
             reference=self.clamped_plane_reference, allow_tilt=self.clamped_allow_tilt,
-            cell_scale_A=self.cell_scale_A, cell_mode=self.cell_mode,
+            cell_scale_A=self.cell_scale_A, cell_mode="full" if cell == "unfixed" else "fixed",
             align_cells=self.align_cells, cell_interpolation=self.cell_interpolation,
         )
         if not self.align_cells and self.cell_interpolation != "linear":
@@ -118,8 +158,6 @@ class RunConfig:
             self.image_workers, self.image_retries, self.candidate_step_retries
         )):
             raise ValueError("image worker and retry counts must be non-negative")
-        if self.climb_after is not None and self.climb_after < 0:
-            raise ValueError("climb_after must be non-negative")
         for name in ("maxstep", "maximum_cell_step", "minimum_endpoint_separation"):
             value = getattr(self, name)
             if value is not None and (not math.isfinite(value) or value <= 0):
@@ -164,7 +202,14 @@ class RunConfig:
             raise ValueError("calculator.parameters must be a mapping")
         if not isinstance(calculator.get("factory_kwargs", {}), dict):
             raise ValueError("calculator.factory_kwargs must be a mapping")
+        release = data.get("release")
+        if release is not None:
+            if not isinstance(release, dict):
+                raise ValueError("release must be a mapping")
+            for name in ("reference", "phonopy_npz"):
+                release[name] = str((base / _text(release.get(name), name)).resolve())
         values = {
+            "release": release,
             "backend": _text(data.get("backend"), "backend"),
             **path_fields,
             "n_images": _integer(data.get("n_images", 7), "n_images"),
@@ -173,7 +218,10 @@ class RunConfig:
             ),
             "k": _number(data.get("k", 0.20), "k"),
             "pressure_gpa": _number(data.get("pressure_gpa", 0.0), "pressure_gpa"),
-            "cell_mode": _text(data.get("cell_mode", "full"), "cell_mode"),
+            "cell": _text(data["cell"], "cell") if "cell" in data else None,
+            "fixed_axes": data.get("fixed_axes"),
+            "allow_tilt": _boolean(data.get("allow_tilt", False), "allow_tilt"),
+            "cell_mode": _text(data["cell_mode"], "cell_mode") if "cell_mode" in data else None,
             "cell_scale_A": _number(data.get("cell_scale_A"), "cell_scale_A", nullable=True),
             "clamped_plane_reference": (
                 None if data.get("clamped_plane_reference") is None else
@@ -184,11 +232,11 @@ class RunConfig:
                 _boolean(data["clamped_allow_tilt"], "clamped_allow_tilt")
             ),
             "cell_interpolation": _text(
-                data.get("cell_interpolation", "log_strain"), "cell_interpolation"
+                data.get("cell_interpolation", "linear" if data.get("fixed_axes") else "log_strain"), "cell_interpolation"
             ),
             "mapping": _text(data.get("mapping", "auto"), "mapping"),
             "mic": _boolean(data.get("mic", True), "mic"),
-            "align_cells": _boolean(data.get("align_cells", True), "align_cells"),
+            "align_cells": _boolean(data.get("align_cells", not data.get("fixed_axes")), "align_cells"),
             "align_translation": _boolean(
                 data.get("align_translation", True), "align_translation"
             ),
@@ -198,7 +246,7 @@ class RunConfig:
             "maximum_deformation": _number(
                 data.get("maximum_deformation"), "maximum_deformation", nullable=True
             ),
-            "climb": _boolean(data.get("climb", False), "climb"),
+            "climb": _boolean(data["climb"], "climb") if "climb" in data else (True if release else None),
             "climb_after": _integer(data.get("climb_after"), "climb_after", nullable=True),
             "optimizer": _text(data.get("optimizer", "FIRE"), "optimizer"),
             "steps": _integer(data.get("steps", 300), "steps"),
@@ -227,6 +275,7 @@ class RunConfig:
 
     def to_dict(self) -> dict[str, object]:
         result = asdict(self)
+        result.pop("cell_mode")
         for key in ("initial", "final", "workdir"):
             result[key] = str(result[key])
         for key in ("endpoint_static_summary", "clamped_plane_reference"):
@@ -244,10 +293,42 @@ def _check_workdir_layout(workdir: Path) -> None:
         raise FileExistsError("previous run format detected; use a new workdir")
 
 
+def check_fresh_run(workdir: Path):
+    _check_workdir_layout(workdir)
+    if (any(workdir.glob("image_[0-9]*")) or any(workdir.glob("stage_*")) or
+            any((workdir / name).exists() for name in (
+                "phoneb.opt.log", "phoneb.traj", "phoneb_summary.json", "ase_static_summary.json",
+                "image_cache", "snapshots", "phoneb_failure.json",
+            ))):
+        raise FileExistsError("workdir contains a previous execution. Choose a new workdir.")
+    previous = workdir / "phoneb_run_preflight.json"
+    if previous.exists() and json.loads(previous.read_text(encoding="utf-8")).get(
+            "calculator_validation") == "runtime_instantiated":
+        raise FileExistsError("workdir contains a previous execution. Choose a new workdir.")
+
+
+@dataclass
+class PreparedRun:
+    config: RunConfig
+    report_path: Path
+    initial: object
+    final: object
+    images: list
+    boundary: object
+    boundary_record: dict
+    geometry: dict
+    phonons: tuple | None = None
+
+
 def prepare_run(path: str | Path) -> tuple[RunConfig, Path]:
+    config = RunConfig.from_file(path)
+    return config, prepare(config).report_path
+
+
+def prepare(config: RunConfig) -> PreparedRun:
     """Build and persist a calculator-free initial path from a JSON config."""
 
-    config = RunConfig.from_file(path)
+    check_fresh_run(config.workdir)
     initial, final = read(config.initial), read(config.final)
     initial_symbols = initial.get_chemical_symbols()
     final_symbols = final.get_chemical_symbols()
@@ -259,7 +340,11 @@ def prepare_run(path: str | Path) -> tuple[RunConfig, Path]:
         [initial, final], reference=config.clamped_plane_reference,
         allow_tilt=config.clamped_allow_tilt, cell_scale_A=config.cell_scale_A,
     )
-    images = interpolate_vcneb(
+    if boundary is None:
+        boundary = CellBoundary.from_images([initial, final], config.cell, config.fixed_axes,
+                                            config.allow_tilt, config.pressure_gpa)
+        boundary_record = boundary.report()
+    images = interpolate(
         initial,
         final,
         config.n_images,
@@ -271,14 +356,25 @@ def prepare_run(path: str | Path) -> tuple[RunConfig, Path]:
         minimum_distance=config.minimum_distance,
         maximum_deformation=config.maximum_deformation,
     )
-    if config.cell_mode == "fixed" and any(
-        not np.allclose(image.cell.array, images[0].cell.array, atol=1e-10, rtol=0.0)
-        for image in images
-    ):
-        raise ValueError("fixed-cell NEB requires identical cells for all images")
-    if boundary is not None:
+    if isinstance(boundary, CellBoundary):
+        boundary.validate(images)
+    else:
         boundary.validate_images(images)
-    _check_workdir_layout(config.workdir)
+    geometry = validate_path_geometry(
+        images, cell_scale=config.cell_scale_A, minimum_distance=config.minimum_distance,
+        maximum_deformation=config.maximum_deformation,
+        minimum_endpoint_separation=config.minimum_endpoint_separation,
+    )
+    phonons = None
+    if config.release:
+        from .phonons import load_phonopy_gamma_eigenpairs, gamma_modes_from_phonopy_eigenpairs
+        spec = config.release
+        reference = read(spec["reference"])
+        modes = gamma_modes_from_phonopy_eigenpairs(
+            load_phonopy_gamma_eigenpairs(spec["phonopy_npz"]), reference.get_masses())
+        stages = prepare_stages(images, reference, modes, spec["stages"], boundary,
+                                spec.get("complete_endpoint", False), 0.1)
+        phonons = reference, stages
     config.workdir.mkdir(parents=True, exist_ok=True)
     trajectory = config.workdir / "initial-phoneb.traj"
     report = {
@@ -290,16 +386,17 @@ def prepare_run(path: str | Path) -> tuple[RunConfig, Path]:
             "initial": endpoint_structure_record(initial),
             "final": endpoint_structure_record(final),
         },
-        "initial_path_geometry": path_geometry_diagnostics(
-            images,
-            cell_scale=config.cell_scale_A,
-            minimum_distance=config.minimum_distance,
-            maximum_deformation=config.maximum_deformation,
-            minimum_endpoint_separation=config.minimum_endpoint_separation,
-        ),
+        "initial_path_geometry": geometry,
         "trajectory": str(trajectory),
     }
+    if phonons:
+        report["release_reference"] = endpoint_structure_record(reference)
+        from hashlib import sha256
+        report["release_frequencies_cm1"] = modes.frequencies_cm1.tolist()
+        report["release_modes_sha256"] = sha256(modes.eigenvectors.tobytes()).hexdigest()
+        report["release_stages"] = [info for _, info in stages]
     report_path = config.workdir / "phoneb_preflight.json"
+    prepared = PreparedRun(config, report_path, initial, final, images, boundary, boundary_record, geometry, phonons)
     if trajectory.exists() or report_path.exists():
         if not trajectory.is_file() or not report_path.is_file():
             raise FileExistsError("prepared workdir is incomplete; refusing to overwrite it")
@@ -314,12 +411,12 @@ def prepare_run(path: str | Path) -> tuple[RunConfig, Path]:
         )
         if previous != report or not same_chain:
             raise FileExistsError("prepared path or preflight differs; choose a new workdir")
-        return config, report_path
+        return prepared
     write(trajectory, images)
     temporary = report_path.with_suffix(".json.tmp")
     temporary.write_text(json.dumps(report, indent=2, sort_keys=True) + "\n", encoding="utf-8")
     temporary.replace(report_path)
-    return config, report_path
+    return prepared
 
 
-__all__ = ["RunConfig", "prepare_run"]
+__all__ = ["RunConfig", "prepare", "prepare_run", "PreparedRun"]

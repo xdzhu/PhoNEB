@@ -15,3 +15,5 @@ include examples/run_toy_phoneb.py
 prune paper
 prune submission
 prune outputs
+
+include examples/compare_cell_boundaries.py

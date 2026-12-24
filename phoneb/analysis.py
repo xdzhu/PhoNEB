@@ -85,7 +85,12 @@ def dominant_mode_indices(coordinates: np.ndarray, *, top: int = 3) -> list[list
     return [np.argsort(-np.abs(row), kind="stable")[:limit].astype(int).tolist() for row in values]
 
 
+amplitude_weights = mode_contribution_fractions
+dominant_indices = dominant_mode_indices
+reaction_coordinate = path_reaction_coordinate
+
 __all__ = [
+    "amplitude_weights", "dominant_indices", "reaction_coordinate",
     "dominant_mode_indices",
     "mode_contribution_fractions",
     "path_reaction_coordinate",

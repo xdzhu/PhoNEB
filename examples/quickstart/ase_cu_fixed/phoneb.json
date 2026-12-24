@@ -6,7 +6,7 @@
   "workdir": "run",
   "n_images": 3,
   "fmax_ev_per_angstrom": 0.1,
-  "cell_mode": "fixed",
+  "cell": "fixed",
   "mapping": "identity",
   "mic": true,
   "align_translation": false,

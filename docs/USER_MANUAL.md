@@ -3,10 +3,14 @@
 This manual is the advanced companion to the short workflow in
 [`README.md`](../README.md). It describes the Python and command-line interfaces.
 
+Start with [lattice vectors and internal modes](CELL_AND_MODES.md) for
+`PhoNEB`, `interpolate`, `relax` and `release`. Run `phoneb demo` for an
+offline example with three analytic barriers.
+
 ## 1. Install and inspect
 
 ```bash
-python -m pip install "phoneb[plot,mode]"
+python -m pip install ".[plot,mode]"
 phoneb --version
 phoneb backends --json > backend-capabilities.json
 phoneb optimizers --json > optimizer-capabilities.json
@@ -52,7 +56,7 @@ phoneb prepare phoneb.json
 phoneb run phoneb.json --execute
 ```
 
-`prepare` is the source-of-truth input gate: it resolves paths relative to the
+`prepare` resolves paths relative to the
 JSON file, checks endpoint composition/order, creates the calculator-free
 initial trajectory, and writes `phoneb_preflight.json`. It uses the tested
 `log_strain`/automatic-mapping/MIC/translation-alignment defaults and can
@@ -82,7 +86,7 @@ settings for production):
   "final": "final/POSCAR",
   "workdir": "runs/example",
   "n_images": 7,
-  "cell_mode": "fixed",
+  "cell": "fixed",
   "optimizer": "FIRE",
   "image_workers": 0,
   "calculator": {
@@ -98,8 +102,8 @@ declare `calculator.command` explicitly and keep all scientific settings in
 `calculator.parameters`; `kind: "factory"` and `calculator.factory_kwargs`
 select a specialized image factory when profiles, potential paths, or launcher
 protocols require it. The `backend` label and `optimizer` remain independent.
-`cell_mode: "full"` requests stress and allows cell evolution;
-`cell_mode: "fixed"` requires identical cells and zero pressure and requests
+`cell="unfixed"` requests stress and allows cell evolution;
+`cell="fixed"` without `fixed_axes` requires identical cells and zero pressure and requests
 energy/forces only. Set `image_workers` to the number of concurrent *interior*
 calculations; this must fit the scheduler allocation, including each worker's
 MPI ranks. The initial two endpoints are evaluated once, not at every update.
@@ -120,20 +124,17 @@ The runner records the calculator settings in `phoneb_run_preflight.json`.
 five worker images. The default ordinary-NEB criterion is `0.10 eV/Å`; set a
 different value explicitly when a study requires it. Endpoints are not
 recalculated at every iteration and may be supplied from an audited static
-cache. Use `interpolate_vcneb(..., mic=True, cell_interpolation="log_strain")`
+cache. Use `interpolate(..., mic=True, cell_interpolation="log_strain")`
 for the tested variable-cell initialization and keep the mapping report in the
 run manifest.
 
-The Python `VCNEB` and `run_vcneb` entry points default to ordinary NEB
-(`climb=False`). Set `climb=True` only after an ordinary path has a genuine
-interior energy/enthalpy peak above both endpoints. `climb_after` delays CI
-when paired with `climb=True`; it is **not** an automatic peak or
-transition-state certification gate.
-
-The material command-line drivers also default to ordinary NEB. Use
-`--climb` after checking the interior peak, or `--climb-after N` for an
-explicit delayed CI run. `--no-climb` remains accepted for older job scripts
-and overrides `--climb-after`; removing it alone does not enable CI.
+`PhoNEB` and `relax` default to ordinary NEB. `climb=True` enables a
+climbing image. `relax` and JSON accept `climb_after` to delay activation.
+An explicit `climb=False` conflicts with a delay. In the advanced driver,
+use `--climb` or `--climb-after N`. A requested climb that never activates
+produces the status `ci_not_activated`. Add `--strict` to `phoneb run`
+to return exit code 3 for an unconverged result. A release series runs
+ordinary NEB followed by CI at every stage.
 
 ## 3. Calculator inputs and outputs
 
@@ -143,22 +144,22 @@ cell part of the generalized VCNEB force. In fixed-cell mode, the cell is
 identical in every image and PhoNEB does not request or report stress. Use:
 
 ```python
-from phoneb import validate_image_calculators
-validate_image_calculators(images, require_unique_directories=True)
+from phoneb.calculators import validate
+validate(images, require_unique_directories=True)
 # For a fixed-cell path, pass require_stress=False, require_variable_cell=False.
 ```
 
 For an ASE calculator not yet listed in the registry, use the generic adapter:
 
 ```python
-from phoneb import make_ase_calculator_factory, attach_image_calculators
+from phoneb import calculators
 
-factory = make_ase_calculator_factory(
+factory = calculators.factory(
     MyAseCalculator,
     parameters={"cutoff": 400, "profile": reviewed_profile},
     command="srun --exclusive --ntasks=32 reviewed-code",
 )
-attach_image_calculators(images, workdir="runs/my_backend", factory=factory)
+calculators.attach(images, workdir="runs/my_backend", factory=factory)
 ```
 
 The calculator remains responsible for its own units, pseudopotentials,
@@ -166,12 +167,10 @@ profiles, and (when applicable) stress convention. PhoNEB consumes ASE's
 energy/forces/stress interface as required by the selected mechanical mode and
 validates that every image has a private directory.
 
-The generic driver defaults to full VCNEB. Select `--cell-mode fixed` for an
-ordinary fixed-cell NEB; this rejects nonzero `--pressure-gpa`, unequal image
-cells, and mode-subspace artifacts containing cell directions. A fixed-cell
-calculator only needs energy and forces, including in threaded image workers.
-This flag does not implement the symmetric in-plane strain coordinates needed
-for a two-dimensional variable-cell comparison.
+The advanced driver accepts `--cell unfixed` or `--cell fixed`. Add
+`--fixed-axes c` for a slab, or `--fixed-axes ab` for a fixed substrate.
+With `ab` fixed, `--allow-tilt` permits the third vector to tilt. Partial
+cells require stress and use linear interpolation in a common frame.
 
 An image directory must be private to one worker. The controller can then
 retry or resume one image without mixing calculator files from another image.
@@ -194,9 +193,9 @@ optimizer retries, and neither is allowed to silently change the other.
 ### VASP, ABACUS, and QE
 
 Use the existing factories in `phoneb.vasp`, `phoneb.abacus`, and `phoneb.qe`.
-For the uniform ASE entry point, `phoneb.vasp.make_ase_vasp_factory` exposes
+For the uniform ASE entry point, `phoneb.calculators.vasp` exposes
 the same VASP input settings as the image factory, while
-`phoneb.backends.make_ase_calculator_factory` can wrap any other ASE
+`phoneb.calculators.factory` can wrap any other ASE
 calculator that returns energy, forces, and (for variable-cell use) stress. VASP uses the specified inputs for every image. ABACUS keeps
 the calculator-specific files in the image directory; QE images must use
 `calculation='scf'`, `tstress=True`, and `tprnfor=True`. QE UPFs must be
@@ -208,9 +207,9 @@ LAMMPS does not guess a potential. Supply `pair_style`, `pair_coeff`, units,
 species order, and masses explicitly:
 
 ```python
-from phoneb import make_ase_lammps_factory, attach_image_calculators
+from phoneb import calculators
 
-factory = make_ase_lammps_factory(
+factory = calculators.lammps(
     parameters={
         "units": "metal",
         "specorder": ["Ar"],
@@ -220,7 +219,7 @@ factory = make_ase_lammps_factory(
     },
     command="srun --exclusive -n 1 lmp_mpi",
 )
-attach_image_calculators(images, workdir="runs/lammps", factory=factory)
+calculators.attach(images, workdir="runs/lammps", factory=factory)
 ```
 
 The factory sets an image-local `tmp_dir`. Do not use a shared LAMMPS
@@ -228,12 +227,12 @@ temporary directory in concurrent workers.
 
 ### CP2K
 
-Use `make_ase_cp2k_factory` with an explicit shell command and basis/potential:
+Use `calculators.cp2k` with an explicit shell command and basis/potential:
 
 ```python
-from phoneb import make_ase_cp2k_factory
+from phoneb import calculators
 
-factory = make_ase_cp2k_factory(
+factory = calculators.cp2k(
     parameters={
         "basis_set": "DZVP-MOLOPT-SR-GTH",
         "pseudo_potential": "GTH-PBE",
@@ -265,9 +264,9 @@ ABINIT uses the ASE `AbinitProfile` and requires an explicit pseudopotential
 directory. The factory does not download or infer pseudopotentials:
 
 ```python
-from phoneb import make_ase_abinit_factory
+from phoneb import calculators
 
-factory = make_ase_abinit_factory(
+factory = calculators.abinit(
     parameters={"ecut": 1400, "toldfe": 1.0e-7, "pps": "psp8", "kpts": (4, 4, 3)},
     command="mpiexec.hydra -bootstrap slurm -n 8 abinit",
     pp_paths="${PHONEB_PSEUDO_DIR}",
@@ -279,19 +278,11 @@ The example manifest identifies the Ga and N pseudopotentials. Supply the corres
 
 ## 4. Modes and phonons
 
-Use `mode_guided_path` to perturb the initial band. Use `phonon_subspace`
-to specify the allowed internal displacements during relaxation.
-`run_phonon_release` reoptimizes the band for each cumulative mode selection.
-Each list contains zero-based indices of a common reference eigensystem.
-Keep degenerate groups together. A final `None` opens all internal coordinates.
-
-For example, `[[3], [3, 4], None]` releases mode 3, then modes 3 and 4,
-then all remaining modes. Choose indices from the eigenvectors of your
-reference structure. Keep the endpoints, atom mapping, pressure and free
-cell components fixed. If the endpoints require another direction,
-`complete_endpoint=True` retains the missing component. Compare the maxima
-of the relaxed bands at a common enthalpy reference. The analytic example
-in `tests/test_phonon_release.py` includes an independent ASE comparison.
+Use `interpolate(..., mode=trial)` to perturb the initial band.
+Use `selected=[3, 4]` with `reference` and `modes` to restrict the band.
+`release` reoptimizes the band for each cumulative selection, e.g.
+`[[3], [3, 4], "all"]`. The last stage retains the same lattice constraints.
+The [worked example](CELL_AND_MODES.md) gives both Python and JSON inputs.
 
 ### Projection of an existing band
 

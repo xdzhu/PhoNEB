@@ -1,65 +1,99 @@
 # PhoNEB
 
-**Phonon-guided variable-cell nudged elastic band calculations for crystal phase transitions**
+**Phonon-guided nudged elastic bands for crystal transitions**
 
-PhoNEB calculates transition paths while the atoms and lattice relax together.
-It lets you test how well a few phonon modes reproduce a barrier. Choose the
-modes, relax the band, then release more modes at the same pressure and with
-the same endpoints. Compare each barrier with the fully relaxed result.
+How many phonon modes does it take to reproduce a transition barrier?
+PhoNEB relaxes the same path in successively larger sets of modes. You choose
+which lattice vectors may change throughout the calculation. Each stage starts
+from the previous relaxed path and uses the same endpoints.
 
-PhoNEB uses the [Atomic Simulation Environment (ASE)](https://ase-lib.org/).
-Variable-cell calculations require a calculator that returns energy, forces
-and stress.
+## Try the two-atom model
 
-## Install
-
-Use Python 3.10 or later.
+From a source checkout with Python 3.10 or later, run
 
 ```bash
-python -m pip install phoneb
-phoneb --version
+python -m pip install .
+phoneb demo
 ```
 
-## Build your first path
+The model has three internal coordinates. The first mode crosses a double
+well. Motion in the other two directions lowers the energy at the peak.
 
-This example creates five images between two periodic structures. A trial
-displacement moves the two atoms in opposite directions perpendicular to
-the endpoint displacement. You can run it immediately after installation.
+| Allowed internal modes | Barrier (eV per cell) | Decrease (eV) |
+|---|---:|---:|
+| 3 | 1.300 | — |
+| 3, 4 | 1.120 | 0.180 |
+| All | 1.000 | 0.120 |
+
+The changes refer to this release order. To reproduce the table in Python,
 
 ```python
-from ase import Atoms
-from phoneb import Mode, mode_guided_path
+import phoneb as ph
+from phoneb.demo import Pair, example_inputs
 
-start = Atoms("Si2", positions=[[1, 1, 1], [3, 1, 1]], cell=[6, 6, 6], pbc=True)
-end = start.copy()
-end.positions[1, 0] += 0.2
-
-mode = Mode([[0, 1, 0], [0, -1, 0]])
-images = mode_guided_path(start, end, 5, mode, amplitude=0.1)
-print(images[2].positions.round(3))
+reference, gamma, images = example_inputs()
+result = ph.release(
+    images, reference, gamma,
+    stages=[[3], [3, 4], "all"],
+    cell="fixed",
+    calculator_factory=lambda index, atoms, directory: Pair(),
+    pre_fmax=0.04, fmax=0.003, steps=200,
+)
+for row in result.stages:
+    label = "all" if row["selected"] is None else row["selected"]
+    print(label, round(row["forward_eV"], 3))
 ```
 
-At the midpoint the two y coordinates are 1.071 and 0.929 Å. Both endpoints
-stay fixed. The mode shapes the starting path. To calculate a barrier,
-attach a calculator to each image and relax the band.
+## Choose the lattice boundary
 
-## Choose which motions can relax
+The same keywords work with `PhoNEB`, `relax` and `release`.
 
-- Use `run_vcneb` to optimize a band with the selected cell degrees of freedom.
-- Choose `phonon_subspace` to restrict the internal degrees of freedom during optimization.
-- Use `run_phonon_release` to release groups of modes in sequence and reoptimize at each step.
+| Options | Lattice motion |
+|---|---|
+| `cell="unfixed"` | All lattice components may change. `"variable"` is an alias. |
+| `cell="fixed"` | All images share one cell. |
+| `cell="fixed", fixed_axes="c"` | Fix **c**. Allow two stretches and symmetric shear in the **ab** plane. |
+| `cell="fixed", fixed_axes="ab"` | Fix **a** and **b**. Allow **c** to move along the plane normal. Add `allow_tilt=True` to release the two tilt components. |
 
-For an analytic example, see [the mode release test](https://github.com/xdzhu/PhoNEB/blob/main/tests/test_phonon_release.py).
-It compares three nested bands with an independent ASE calculation.
+`"all"` opens the remaining internal modes and preserves the chosen lattice
+boundary. A fixed **c** vector leaves the atoms free to move out of plane.
+The [elastic two-atom example](examples/compare_cell_boundaries.py) repeats
+the same three stages under all four boundaries.
 
-## Run from the command line
+## Use an ASE optimizer
 
-Run `phoneb init` to create `phoneb.json`. Set the endpoints and calculator,
-then use `phoneb validate-config` and `phoneb prepare` to inspect the band.
-The [Cu example](https://github.com/xdzhu/PhoNEB/blob/main/examples/quickstart/ase_cu_fixed/README.md)
-runs a full calculation with ASE's built-in EMT calculator.
+For two registered ASE structures `initial` and `final`, with a calculator
+factory `make_calc(index, atoms, directory)`, a bulk calculation looks like this.
+
+```python
+from ase.optimize import FIRE
+from phoneb import PhoNEB, interpolate
+from phoneb.calculators import attach
+
+images = interpolate(initial, final, 9)
+attach(images, workdir="bulk", factory=make_calc)
+band = PhoNEB(images, cell="unfixed", pressure_gpa=0.0)
+FIRE(band).run(fmax=0.03)
+```
+
+For a single call, use `result = ph.relax(images, cell="unfixed")` on images
+with calculators attached. Inspect `result.converged` and `result.barrier_eV`.
+A moving cell requires ASE stress as well as energy and forces.
+
+Use `interpolate(initial, final, 9, mode=mode, amplitude=0.1)` to perturb
+the starting path. Use `selected=[3, 4]` with `reference` and `modes` in
+`PhoNEB` or `relax` to restrict motion during optimization.
+
+## Run from a configuration file
+
+`phoneb init` creates a JSON template. Edit the endpoint paths and calculator
+settings, inspect the band with `phoneb prepare`, then run
+`phoneb run --execute --strict`. The [Cu example](examples/quickstart/ase_cu_fixed/README.md)
+uses the EMT calculator included in ASE.
 
 ## Resources
+
+- [Cell constraints and phonon modes](docs/CELL_AND_MODES.md) · [Upgrade guide](docs/UPGRADING.md)
 
 - [User manual](https://github.com/xdzhu/PhoNEB/blob/main/docs/USER_MANUAL.md) and [mechanical boundary conditions](https://github.com/xdzhu/PhoNEB/blob/main/docs/EPITAXIAL_BOUNDARY.md)
 - [Theory and force conventions](https://github.com/xdzhu/PhoNEB/blob/main/docs/theory.md)

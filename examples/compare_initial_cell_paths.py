@@ -13,7 +13,8 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from phoneb import interpolate_vcneb, path_geometry_diagnostics, validate_atom_mapping
+from phoneb import interpolate
+from phoneb.path import path_geometry_diagnostics, validate_atom_mapping
 
 
 def parse_args() -> argparse.Namespace:
@@ -65,7 +66,7 @@ def main() -> None:
     }
     trajectory_directory = None if args.trajectory_directory is None else Path(args.trajectory_directory)
     for strategy in ("linear", "log_strain"):
-        images = interpolate_vcneb(
+        images = interpolate(
             initial,
             final,
             n_images=args.n_images,

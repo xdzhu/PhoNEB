@@ -17,13 +17,14 @@ ASE 晶格矢量是矩阵 H 的行，PhoNEB 使用 `H = H0 @ F.T`。
 固定两个非共线矢量排除了整体晶胞旋转；开放的面外剪切并非任意刚体转动。
 对斜胞/旋转基底，正确约束一般不能写成几个 Cartesian 元素的二值 mask。
 接口返回全一 mask **加上**正交子空间；不得只用返回的 mask。
-它与 `symmetric_inplane_vcneb_boundary` 的二维材料边界相反：后者释放面内应变并固定真空。
+`cell="fixed", fixed_axes="ab"` 固定基底面，默认只释放 c 的法向分量。`fixed_axes="c"` 用于面内可变的二维材料。参见[晶胞与模式](CELL_AND_MODES.md)。
 
 ## 使用同一边界优化端点和路径
 
 ```python
 from ase.optimize import BFGS
-from phoneb import VCNEB, ClampedPlaneFilter, clamped_plane_vcneb_boundary
+from phoneb import PhoNEB
+from phoneb.epitaxial_boundary import ClampedPlaneFilter, clamped_plane_vcneb_boundary
 
 # substrate_cell 的前两行来自事先规定的同一基底。
 # initial/final 的前两行必须已经相同；它们不能是不同面内晶格的自由胞端点。
@@ -34,10 +35,11 @@ target = ClampedPlaneFilter(initial, boundary, cell_scale_A=cell_scale)
 BFGS(target, logfile="initial.opt.log").run(fmax=0.03, steps=endpoint_step_cap)
 # final 同样优化并审核相身份，不能直接复用自由胞能量。
 
-neb = VCNEB(images, cell_scale=cell_scale, **boundary.vcneb_kwargs(images))
+boundary.validate_images(images)
+neb = PhoNEB(images, cell="fixed", fixed_axes="ab", allow_tilt=True, cell_scale=cell_scale)
 ```
 
-`vcneb_kwargs(images)` 在 VCNEB 构造、任何内部投影及计算器调用**之前**拒绝
+`boundary.validate_images(images)` 在构造 PhoNEB 之前拒绝
 不兼容的原始链。全部 images 与端点共用基底；运行后的候选也检查相同约束。
 图像准备、周期 lift、最短距离和相身份检查仍需独立完成；本接口不猜测原子映射。
 同一基底下的端点若弛豫为另一个相，应记录原相消失，不通过额外模式冻结强造该相。
@@ -85,11 +87,11 @@ python -m phoneb.material_runner \
 每个优化候选同时检查基底、所选几何门槛和已有晶胞步长限制；FIRE缩步仍只在
 显式配置的次数内进行，不重试电子故障或改变物理输入。
 
-公共`phoneb prepare`/`phoneb run ... --execute`使用同一入口。配置中增加：
+常规计算直接使用 `"cell": "fixed", "fixed_axes": "ab"`。以下为兼容已有外部基底文件的高级设置，外部基底将进一步限制可变晶胞。
 
 ```json
 {
-  "cell_mode": "full",
+  "cell": "unfixed",
   "cell_scale_A": 5.0,
   "clamped_plane_reference": "path/to/T-substrate/POSCAR.seed",
   "clamped_allow_tilt": true,

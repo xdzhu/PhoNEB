@@ -1,20 +1,27 @@
-# Upgrading to PhoNEB 0.0.4
+# Moving to PhoNEB 0.1.0
 
-Use `python -m pip install --upgrade phoneb` to update an environment that
-contains only PhoNEB 0.0.3. The new distribution installs the `phoneb`
-Python package and the `phoneb` command. It leaves the names `vcneb` and
-`varneb` to the separate VARNEB distribution.
+| Earlier Python call | Recommended call |
+|---|---|
+| `VCNEB(images)` | `PhoNEB(images, cell="unfixed")` |
+| `interpolate_vcneb(a, b, n)` | `interpolate(a, b, n)` |
+| `mode_guided_path(a, b, n, trial)` | `interpolate(a, b, n, mode=trial)` |
+| `chain, opt = run_vcneb(images)` | `r = relax(images, cell="unfixed")`, then `r.band` and `r.optimizer` |
+| `phonon_subspace(...)` | Pass `reference`, `modes` and `selected` directly to `PhoNEB` or `relax` |
+| `run_phonon_release(..., variable_cell=False)` | `r = release(..., cell="fixed")`, then `r.stages` and `r.bands` |
 
-If your environment also contains VARNEB or the 0.0.1 wrapper, use a fresh
-environment for PhoNEB. Earlier releases could claim the same files in
-`vcneb/`. Reinstall the original package in its own environment if needed.
+The new entry points require `cell`. `"variable"` and `"unfixed"` mean the same
+thing. See [partial cells](CELL_AND_MODES.md). Use `pressure_gpa` in GPa.
+The older low-level `VCNEB(pressure=...)` takes eV/Å³. For an old value `p`,
+pass `pressure_gpa=p/ase.units.GPa`.
 
-## Updating a script
+The new `release` and `relax` factories receive `(index, atoms, directory)`.
+Earlier `run_phonon_release` callbacks receive `(stage, index, atoms)`.
+Update the callback when switching APIs. Use `"all"` for the last stage.
+Explicit imports of earlier names still resolve on demand. Wildcard imports
+now expose only the six main objects and the version.
 
-- Replace `from vcneb import VCNEB, run_vcneb` with `from phoneb import VCNEB, run_vcneb`.
-- Use `phoneb` or `python -m phoneb` for the command line. Use `python -m phoneb.material_runner` for the advanced driver.
-- Name the configuration `phoneb.json` or supply an explicit path. Update factory imports such as `phoneb.backends:make_ase_cp2k_factory`.
-- Choose a new work directory. Preparation writes `initial-phoneb.traj` and `phoneb_preflight.json`. Execution writes `phoneb_run_preflight.json`, `phoneb.opt.log`, `phoneb.traj` and `phoneb_summary.json`.
-- To continue a previous run, supply the saved trajectory explicitly with `--resume-snapshot` in a new directory. Read objects serialized with the old module names in their original environment.
-
-The class `VCNEB` and the functions `interpolate_vcneb` and `run_vcneb` retain their names.
+Existing schema 1 JSON accepts `cell_mode="full"` or `"fixed"`. Use `cell` for
+new configurations. Omitted lattice settings in old JSON retain the full-cell
+default. An explicit `climb=false` conflicts with `climb_after`. Delayed CI
+must actually activate for the result to count as converged. Run in a new
+directory when changing settings or versions. Keep historical results in place.

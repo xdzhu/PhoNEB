@@ -74,7 +74,7 @@ assignment，选择总几何距离最小者。该操作只改变最终端点的�
 \]
 
 由于 `F_0=I`，只要中间 determinant 保持正值，该插值具有明确的数值含义。
-`interpolate_vcneb(..., cell_interpolation="log_strain")` 还支持在对齐整体
+`interpolate(..., cell_interpolation="log_strain")` 还支持在对齐整体
 旋转后，对称正定 deformation gradient 的矩阵对数插值：
 
 \[
@@ -234,7 +234,7 @@ CI 力公式。
 
 ### 7.1 模式引导初始路径
 
-给定归一化模式向量 `v` 和基准线性插值 `Q_i^0`，当前 `mode_guided_path()` 使用内部 image 的端点为零包络：
+给定归一化模式向量 `v` 和基准线性插值 `Q_i^0`，当前 `interpolate(..., mode=trial)` 使用内部 image 的端点为零包络：
 
 \[
  Q_i=Q_i^0+A\,b(\lambda_i)v,
@@ -260,7 +260,7 @@ VCNEB 的扩展 `x` 坐标列向量，再用 SVD 得到数值正交基；`constr
 `constraint_mode="projected"` 则以每个内部 image 的初始坐标为仿射参考，只约束优化更新。
 对于质量加权模式，`V^TV` 必须替换为相应质量/扩展度量内积；当前实现的
 `build_mode_basis()` 在归一化阶段显式处理质量加权输入，但严格的动力学质量度量仍需单独验证。
-`mode_guided_path()` 仍然只是初始路径生成器，不能替代上述约束接口。
+`interpolate(..., mode=trial)` 仍然只是初始路径生成器，不能替代上述约束接口。
 
 三种语义的可重复对照由 `examples/compare_mode_path_variants.py` 给出：
 无约束 VCNEB、模式引导初始路径后释放到无约束 VCNEB，以及严格的原子--cell
@@ -286,7 +286,7 @@ cell 插值的八个解析案例均通过该
 
 方向约束可以表示为每个原子的投影矩阵 `P_a`，或更一般的稀疏线性约束矩阵。
 当前 `build_direction_basis()` 已支持每个原子一个方向、多个方向组合以及 cell deformation
-方向，并交由 `VCNEB(mode_basis=...)` 完成正交化和投影。新增
+方向，并交由 `PhoNEB(cell="unfixed", mode_basis=...)` 完成正交化和投影。新增
 `direction_basis_conflicts()` 会报告 mask 删除的分量、完全失活的 basis 列以及 mask 前后的秩损失；
 它不替代大体系所需的稀疏 projector，也不改变先投影再进行 NEB 分解的当前顺序。
 
@@ -387,7 +387,7 @@ Voigt `xx,yy,zz,yz,xz,xy`）：
 - 弹簧力与真实法向力的分解；
 - `cell_scale`、image 数、弹簧常数、优化器和电子结构收敛设置。
 
-`VCNEB.path_diagnostics()` 将上述量按 image 写成结构化表格，另外给出体积、晶格
+`PhoNEB.path_diagnostics()` 将上述量按 image 写成结构化表格，另外给出体积、晶格
 长度和角度、最大原子力、最大应力、cell 广义力，以及内部 image 的真实切向/法向力、
 弹簧力和最终 NEB 残余力。法向力、弹簧力和残余力同时给出全扩展向量的欧氏范数与
 按 `fmax` 定义的最大三分量向量范数，避免把两个不同的收敛口径混在一起。它用于区分
@@ -403,7 +403,7 @@ calculator 设置或运行时停止条件。
 
 在调用计算器之前，`path_geometry_diagnostics()` 可以对每个 image 做与计算器无关的
 几何审计，包含正体积、周期 MIC 最短原子间距和相对参考 cell 的 deformation 范数。
-`interpolate_vcneb()` 的 `minimum_distance` 和 `maximum_deformation` 参数可以把这些
+`interpolate()` 的 `minimum_distance` 和 `maximum_deformation` 参数可以把这些
 量提升为初始化阶段的硬阈值；`fold_cosine_threshold=0.0` 可额外拒绝折返路径。
 默认不启用这些阈值，以保持旧接口兼容。
 
@@ -432,7 +432,7 @@ calculator 设置或运行时停止条件。
 
 ## 11. 实现协议（伪代码）
 
-下面的顺序是 `run_vcneb()` 与 image executor 的公共行为约定；端点只在一次
+下面的顺序是 `relax()` 与 image executor 的公共行为约定；端点只在一次
 初始化评估中进入 calculator，后续迭代只刷新内部 image：
 
 ```text

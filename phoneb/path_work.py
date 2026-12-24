@@ -85,47 +85,6 @@ unchanged. No coordinate gauge, periodic lift or calculator data is repaired.
     )
 
 
-def _mode_groups(modes, groups, tol):
-    from .phonons import identify_acoustic_modes
-
-    if not np.isfinite(tol) or tol < 0:
-        raise ValueError("frequency tolerance must be finite and nonnegative")
-    acoustic, _ = identify_acoustic_modes(modes.eigenvectors, modes.masses_amu)
-    freq = modes.frequencies_cm1
-    optical = sorted(set(range(len(freq))) - set(acoustic), key=freq.__getitem__)
-    blocks = []
-    for i in optical:
-        if not blocks or freq[i] - freq[blocks[-1][-1]] > tol:
-            blocks.append([])
-        blocks[-1].append(i)
-    if groups is None:
-        groups = {"m" + "_".join(map(str, block)): block for block in blocks}
-    if not isinstance(groups, Mapping):
-        raise ValueError("groups must map names to optical mode indices")
-    result, used = {}, set(acoustic)
-    for name, indices in groups.items():
-        indices = list(indices)
-        if (not isinstance(name, str) or not name.strip() or name != name.strip()
-                or name in {"other", "acoustic", "translation", "cell"}):
-            raise ValueError("invalid or reserved group name")
-        if not indices or any(isinstance(i, (bool, np.bool_)) or
-                              not isinstance(i, (int, np.integer)) or i not in optical
-                              for i in indices):
-            raise ValueError("supply nonempty groups of zero-based optical mode indices")
-        if len(set(indices)) != len(indices) or used.intersection(indices):
-            raise ValueError("overlapping mode groups")
-        if any(set(block).intersection(indices) and not set(block).issubset(indices)
-               for block in blocks):
-            raise ValueError("keep each degenerate multiplet in one group")
-        result[name] = list(map(int, indices))
-        used.update(indices)
-    remaining = sorted(set(optical) - used)
-    if remaining:
-        result["other"] = remaining
-    result["acoustic"] = acoustic.tolist()
-    return result
-
-
 def phonon_path_work(images, reference, modes, *, groups=None, pressure_GPa=0.0,
                      degeneracy_cm1=0.1, energy_key="energy"):
     """Resolve a sampled enthalpy rise using physical forces and ASE stresses.
@@ -146,7 +105,7 @@ def phonon_path_work(images, reference, modes, *, groups=None, pressure_GPa=0.0,
     from ase.stress import voigt_6_to_full_3x3_stress
     from ase.units import GPa
     from .continuous_projection import continuous_reference_coordinates
-    from .phonons import translation_basis
+    from .phonons import _mode_groups, translation_basis
 
     if len(images) < 2 or len(reference) != modes.n_atoms:
         raise ValueError("need at least two images and matching reference modes")

@@ -22,7 +22,8 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from examples.run_toy_phoneb import ToyPhaseTransition
-from phoneb import Mode, build_mode_basis, mode_guided_path, run_vcneb
+from phoneb import Mode, interpolate, relax
+from phoneb.modes import basis as mode_basis_for
 
 
 def attach_calculators(images: list[Atoms], reference_cell: np.ndarray) -> None:
@@ -40,7 +41,7 @@ def main() -> None:
     final_cell[0, 0] *= 1.25
     final.set_cell(final_cell, scale_atoms=True)
 
-    images = mode_guided_path(
+    images = interpolate(
         initial,
         final,
         n_images=7,
@@ -52,9 +53,9 @@ def main() -> None:
     attach_calculators(images, reference_cell)
 
     endpoint_mode = Mode([[2.5, 0.0, 0.0]], cell=np.diag([0.25, 0.0, 0.0]))
-    basis = build_mode_basis(endpoint_mode, initial)
-    constrained, constrained_opt = run_vcneb(
-        images,
+    basis = mode_basis_for(endpoint_mode, initial)
+    run = relax(
+        images, cell="unfixed",
         k=0.15,
         climb=True,
         mode_basis=basis,
@@ -66,11 +67,12 @@ def main() -> None:
         trajectory=output / "constrained.traj",
         snapshot_dir=output / "constrained_snapshots",
     )
+    constrained, constrained_opt = run.band, run.optimizer
 
     refined_images = [image.copy() for image in constrained.images]
     attach_calculators(refined_images, reference_cell)
-    refined, refined_opt = run_vcneb(
-        refined_images,
+    run = relax(
+        refined_images, cell="unfixed",
         k=0.15,
         climb=True,
         optimizer="FIRE",
@@ -80,6 +82,7 @@ def main() -> None:
         trajectory=output / "refined.traj",
         snapshot_dir=output / "refined_snapshots",
     )
+    refined, refined_opt = run.band, run.optimizer
 
     def result(chain, optimizer) -> dict:
         barrier, reaction = chain.barrier()

@@ -379,6 +379,7 @@ def load_vcneb_subspace_artifact(
 
 
 __all__ = [
+    "phonon_subspace", "run_phonon_release",
     "StrictModeSubspace", "strict_mode_subspace_for_vcneb",
     "EndpointCompletedModeSubspace", "endpoint_completed_mode_subspace_for_vcneb",
     "make_vcneb_subspace_artifact", "load_vcneb_subspace_artifact",
@@ -394,53 +395,13 @@ def phonon_subspace(images, reference, modes, selected, *, variable_cell,
     components open. Optionally admit the *one* missing internal endpoint
     direction. Never change either endpoint. Return solver kwargs and metadata.
     """
-    from .continuous_projection import continuous_reference_coordinates
-    from .path_work import _mode_groups
-    from .phonons import translation_basis
-
-    if len(images) < 3 or not len(reference) == modes.n_atoms:
-        raise ValueError("need matching reference modes and at least three images")
-    if not isinstance(variable_cell, bool) or not isinstance(complete_endpoint, bool):
-        raise ValueError("explicit boolean cell and endpoint policies required")
-    masses = modes.masses_amu
-    if not np.allclose(reference.get_masses(), masses, rtol=1e-4, atol=1e-6):
-        raise ValueError("phonon masses and reference atom order differ")
-    chart = continuous_reference_coordinates(images, reference)
-    initial = images[0].cell.array
-    if not variable_cell and any(not np.allclose(a.cell.array, initial, rtol=0, atol=1e-10)
-                                 for a in images):
-        raise ValueError("fixed-cell stages require identical cells")
-    selected = list(selected)
-    ids = _mode_groups(modes, {"selected": selected} if selected else {}, degeneracy_cm1)
-    selected = ids.get("selected", [])
-    root = np.sqrt(masses)[:, None]
-    rigid = translation_basis(masses)
-    vecs = modes.eigenvectors[:, selected]
-    optical, _ = np.linalg.qr(vecs - rigid @ (rigid.T @ vecs))
-    basis = np.column_stack([rigid, optical])
-    u = chart["displacements_A"]
-    delta = ((u[-1] - u[0]) * root).ravel()
-    residual = delta - basis @ (basis.T @ delta)
-    distance = float(np.linalg.norm(residual))
-    added = distance > 1e-10
-    if added and not complete_endpoint:
-        raise ValueError(f"endpoint outside selected modes by {distance:.6g} sqrt(amu) A")
-    if added:
-        basis = np.column_stack([basis, residual / distance])
-    # VCNEB uses unweighted Cartesian rows in the initial cell. A direct
-    # sum keeps strain independent of every selected atomic amplitude.
-    transform = np.linalg.solve(reference.cell.array, initial)
-    rows = basis.T.reshape(-1, len(masses), 3) / root
-    atomic = (rows @ transform).reshape(basis.shape[1], -1).T
-    dim, rank = atomic.shape
-    block = np.zeros((dim + 9, rank + (9 if variable_cell else 0)))
-    block[:dim, :rank] = atomic
-    if variable_cell:
-        block[dim:, rank:] = np.eye(9)
-    info = dict(selected=selected, internal_rank=rank - 3, cell_rank=9 if variable_cell else 0,
-                endpoint_completed=added, endpoint_residual_sqrt_amu_A=distance)
-    return dict(mode_basis=block, constraint_mode="subspace",
-                cell_mask=None if variable_cell else np.zeros((3, 3))), info
+    from .band import CellBoundary
+    from .phonons import _subspace
+    if type(variable_cell) is not bool:
+        raise ValueError("variable_cell must be boolean")
+    boundary = CellBoundary.from_images(images, "unfixed" if variable_cell else "fixed")
+    return _subspace(images, reference, modes, selected, boundary,
+                     complete_endpoint=complete_endpoint, degeneracy_cm1=degeneracy_cm1)
 
 
 def run_phonon_release(images, reference, modes, stages, *, calculator_factory,
@@ -456,72 +417,12 @@ def run_phonon_release(images, reference, modes, stages, *, calculator_factory,
     a fresh ASE calculator. Files go into new numbered stage directories.
     Return per-cell barriers, successive signed changes and evaluated bands.
     """
-    from .core import run_vcneb
-    from .continuous_projection import continuous_reference_coordinates
-    from ase.io import write
-
-    stages = list(stages)
-    if not stages or not np.isfinite([pre_fmax, fmax, maxstep]).all() or min(fmax, pre_fmax, maxstep) <= 0:
-        raise ValueError("provide stages and positive finite optimizer tolerances")
-    if not isinstance(variable_cell, bool) or len(images) < 3:
-        raise ValueError("provide cell policy and a band with an interior")
-    continuous_reference_coordinates(images, reference)
-    prepared, prev = [], set()
-    for i, stage in enumerate(stages):
-        if stage is None:
-            if i != len(stages)-1:
-                raise ValueError("full release must come last")
-            options = dict(cell_mask=None if variable_cell else np.zeros((3, 3)))
-            info = dict(selected=None, internal_rank=3*len(reference)-3,
-                        cell_rank=9 if variable_cell else 0, endpoint_completed=False)
-        else:
-            options, info = phonon_subspace(
-                images, reference, modes, stage, variable_cell=variable_cell,
-                complete_endpoint=complete_endpoint, degeneracy_cm1=degeneracy_cm1)
-            new = set(info["selected"])
-            if prepared and not prev < new:
-                raise ValueError("stage selections must be strictly nested")
-            prev = new
-        prepared.append((options, info))
-
-    records, bands = [], []
-    seed = images
-    for i, (options, info) in enumerate(prepared):
-        folder = Path(workdir) / f"stage_{i}" if workdir is not None else None
-        if folder is not None:
-            folder.mkdir(parents=True, exist_ok=False)
-        band = [a.copy() for a in seed]
-        for j, a in enumerate(band):
-            a.calc = calculator_factory(i, j, a)
-        counts = {}
-        for name, climb, tol, limit in [("ordinary", False, pre_fmax, pre_steps),
-                                        ("ci", True, fmax, steps)]:
-            chain, opt = run_vcneb(
-                band, **options, pressure_gpa=pressure_gpa, k=k, cell_scale=cell_scale,
-                optimizer="FIRE", optimizer_kwargs={"maxstep": maxstep}, climb=climb,
-                fmax=tol, steps=limit, image_executor=image_executor,
-                logfile=str(folder / f"{name}.log") if folder else None,
-                trajectory=str(folder / f"{name}.traj") if folder else None)
-            force = chain.gradient_norm(-chain.get_forces())
-            if not np.isfinite(force) or force >= tol or chain.climb != climb:
-                raise RuntimeError(f"stage {i} {name} failed, fmax={force:.6g}")
-            counts[name] = int(opt.nsteps)
-        seed = chain.evaluated_snapshot_images()
-        continuous_reference_coordinates(seed, reference)
-        h = chain.enthalpies
-        peak = int(np.argmax(h))
-        if peak in (0, len(h)-1):
-            raise RuntimeError(f"stage {i} has no interior barrier above both endpoints")
-        if records and not np.allclose(h[[0,-1]], records[0]["endpoints_eV"], rtol=0, atol=1e-5):
-            raise RuntimeError("endpoint enthalpies changed across release stages")
-        barrier = float(h[peak]-h[0])
-        drop = records[-1]["forward_eV"] - barrier if records else None
-        record = dict(**info, peak_index=peak, forward_eV=barrier, reverse_eV=float(h[peak]-h[-1]),
-                      drop_eV=drop, endpoints_eV=h[[0,-1]].tolist(), steps=counts,
-                      ci_fmax_eV_A=force, enthalpies_eV=h.tolist())
-        if folder:
-            write(folder / "final.traj", seed)
-            (folder / "summary.json").write_text(json.dumps(record, indent=2, allow_nan=False))
-        records.append(record)
-        bands.append(seed)
-    return records, bands
+    from .workflow import _release
+    if type(variable_cell) is not bool:
+        raise ValueError("variable_cell must be boolean")
+    return _release(images, reference, modes, stages, calculator_factory=calculator_factory,
+                    cell="unfixed" if variable_cell else "fixed", legacy_factory=True,
+                    complete_endpoint=complete_endpoint, workdir=workdir, pressure_gpa=pressure_gpa,
+                    k=k, cell_scale=cell_scale, fmax=fmax, steps=steps, pre_fmax=pre_fmax,
+                    pre_steps=pre_steps, maxstep=maxstep, image_executor=image_executor,
+                    degeneracy_cm1=degeneracy_cm1)

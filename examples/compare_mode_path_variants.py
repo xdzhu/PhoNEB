@@ -15,7 +15,8 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from examples.run_toy_phoneb import ToyPhaseTransition
-from phoneb import Mode, build_mode_basis, interpolate_vcneb, mode_guided_path, run_vcneb
+from phoneb import Mode, interpolate, relax
+from phoneb.modes import basis as mode_basis_for
 
 
 def endpoints() -> tuple[Atoms, Atoms, np.ndarray]:
@@ -42,8 +43,8 @@ def optimize(
     steps: int = 600,
 ) -> dict:
     attach(images, reference_cell)
-    chain, optimizer = run_vcneb(
-        images,
+    run = relax(
+        images, cell="unfixed",
         k=0.15,
         climb=True,
         mode_basis=mode_basis,
@@ -54,6 +55,7 @@ def optimize(
         trajectory=None,
         snapshot_dir=None,
     )
+    chain, optimizer = run.band, run.optimizer
     barrier, reaction = chain.barrier()
     saddle = chain.saddle_diagnostics()
     return {
@@ -77,13 +79,13 @@ def main() -> None:
     args = parse_args()
     initial, final, reference_cell = endpoints()
 
-    direct = interpolate_vcneb(initial, final, n_images=7, align_cells=False)
+    direct = interpolate(initial, final, n_images=7, align_cells=False)
     for index, image in enumerate(direct[1:-1], start=1):
         scaled = image.get_scaled_positions(wrap=False)
         scaled[0, 1] += 0.20 * np.sin(index)
         image.set_scaled_positions(scaled)
 
-    guided = mode_guided_path(
+    guided = interpolate(
         initial,
         final,
         n_images=7,
@@ -93,9 +95,9 @@ def main() -> None:
         align_cells=False,
     )
 
-    strict = interpolate_vcneb(initial, final, n_images=7, align_cells=False)
+    strict = interpolate(initial, final, n_images=7, align_cells=False)
     coupled_mode = Mode([[1.0, 0.0, 0.0]], cell=np.diag([0.1, 0.0, 0.0]))
-    strict_basis = build_mode_basis(coupled_mode, initial, cell_scale=5.0)
+    strict_basis = mode_basis_for(coupled_mode, initial, cell_scale=5.0)
 
     result = {
         "calculator": "analytic ToyPhaseTransition",

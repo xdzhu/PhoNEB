@@ -28,6 +28,7 @@ from ase.units import GPa
 
 from .calculator import calculator_context, classify_calculator_failure, validate_image_calculators
 from .executor import ImageEvaluation
+from .optimizer_registry import get_optimizer_spec
 from .step_control import CandidateStepRejected, CheckedFIRE
 from .block_fire import BlockFIRE
 from .scaled_fire import ImageScaledFIRE, StagedFIRE
@@ -2171,6 +2172,7 @@ def run_vcneb(
     failure_report: str | Path | None = None,
     validate_calculators: bool = True,
     log: Optional[Callable[[str], None]] = None,
+    _band_factory=VCNEB,
 ) -> tuple[VCNEB, object]:
     """Run a VC-NEB optimization with an ASE optimizer.
 
@@ -2223,14 +2225,10 @@ def run_vcneb(
             validate_candidate_cell_step(images, candidates, maximum_cell_step=maximum_cell_step)
 
         effective_candidate_validator = validate_candidate
-    candidate_optimizers = {
-        "FIRE", "BLOCKFIRE", "BLOCK_FIRE", "BLOCK-FIRE",
-        "SPLITFIRE", "SPLIT_FIRE", "SPLIT-FIRE",
-        "IMAGESCALEDFIRE", "IMAGE_SCALED_FIRE", "IMAGE-SCALED-FIRE",
-        "STAGEDFIRE", "STAGED_FIRE", "STAGED-FIRE",
-    }
+    spec = get_optimizer_spec(optimizer)
+    optimizer = spec.name
     if candidate_step_retries and (
-        effective_candidate_validator is None or optimizer.upper() not in candidate_optimizers
+        effective_candidate_validator is None or spec.family != "fire"
     ):
         raise ValueError("candidate step backtracking requires a candidate validator and a FIRE optimizer")
     if isinstance(line_search_retries, bool) or int(line_search_retries) != line_search_retries or line_search_retries < 0:
@@ -2251,7 +2249,7 @@ def run_vcneb(
             require_variable_cell=require_stress,
         )
 
-    chain = VCNEB(
+    chain = _band_factory(
         images,
         pressure=pressure_gpa * GPa,
         k=k,
