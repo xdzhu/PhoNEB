@@ -318,7 +318,7 @@ def build_mode_basis(
     """Build an extended-coordinate basis for strict mode constraints.
 
     The returned array has shape ``(3*n_atoms + 9, n_modes)``.  Each column
-    uses the same coordinate convention as :class:`vcneb.core.VCNEB`: atomic
+    uses the same coordinate convention as :class:`phoneb.core.VCNEB`: atomic
     Cartesian components followed by ``cell_scale * deformation``
     components.  ``VCNEB`` orthonormalizes and combines this basis with any
     atom/cell masks before projecting updates.

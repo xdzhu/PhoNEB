@@ -295,7 +295,7 @@ def make_vcneb_subspace_artifact(
         raise ValueError("subspace order-parameter metadata is malformed")
     return {
         "schema_version": 1,
-        "kind": "varneb_global_vcneb_mode_subspace",
+        "kind": "phoneb_global_vcneb_mode_subspace",
         "constraint_mode": "subspace",
         "subspace_kind": subspace_kind,
         "reference_id": subspace.reference_id,
@@ -327,7 +327,7 @@ def load_vcneb_subspace_artifact(
 
     artifact = json.loads(Path(path).read_text(encoding="utf-8"))
     if (artifact.get("schema_version") != 1
-            or artifact.get("kind") != "varneb_global_vcneb_mode_subspace"
+            or artifact.get("kind") not in ("phoneb_global_vcneb_mode_subspace", "varneb_global_vcneb_mode_subspace")
             or artifact.get("constraint_mode") != "subspace"
             or artifact.get("coordinate_convention") !=
             "vcneb_initial_cell_fractional_atoms_and_3x3_deformation_scaled_A"):

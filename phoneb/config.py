@@ -235,6 +235,15 @@ class RunConfig:
         return result
 
 
+def _check_workdir_layout(workdir: Path) -> None:
+    """Avoid mixing a new run with outputs written under earlier filenames."""
+    if any((workdir / name).exists() for name in (
+        "initial-vcneb.traj", "vcneb_summary.json", "vcneb_preflight.json",
+        "vcneb.traj", "vcneb.opt.log", "varneb_preflight.json",
+    )):
+        raise FileExistsError("previous run format detected; use a new workdir")
+
+
 def prepare_run(path: str | Path) -> tuple[RunConfig, Path]:
     """Build and persist a calculator-free initial path from a JSON config."""
 
@@ -269,8 +278,9 @@ def prepare_run(path: str | Path) -> tuple[RunConfig, Path]:
         raise ValueError("fixed-cell NEB requires identical cells for all images")
     if boundary is not None:
         boundary.validate_images(images)
+    _check_workdir_layout(config.workdir)
     config.workdir.mkdir(parents=True, exist_ok=True)
-    trajectory = config.workdir / "initial-vcneb.traj"
+    trajectory = config.workdir / "initial-phoneb.traj"
     report = {
         "status": "prepared",
         "calculator_attached": False,
@@ -289,7 +299,7 @@ def prepare_run(path: str | Path) -> tuple[RunConfig, Path]:
         ),
         "trajectory": str(trajectory),
     }
-    report_path = config.workdir / "varneb_preflight.json"
+    report_path = config.workdir / "phoneb_preflight.json"
     if trajectory.exists() or report_path.exists():
         if not trajectory.is_file() or not report_path.is_file():
             raise FileExistsError("prepared workdir is incomplete; refusing to overwrite it")

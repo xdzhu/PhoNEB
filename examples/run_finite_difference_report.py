@@ -117,7 +117,7 @@ def main() -> None:
         "epsilons": epsilons,
         "results": results,
     }
-    output = ROOT / "outputs" / "vcneb_finite_difference_report.json"
+    output = ROOT / "outputs" / "phoneb_finite_difference_report.json"
     output.write_text(json.dumps(report, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
     for pressure in pressures:
         subset = [item for item in results if item["pressure_GPa"] == pressure / GPa]

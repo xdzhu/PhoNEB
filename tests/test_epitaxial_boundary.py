@@ -7,8 +7,8 @@ from ase.build import bulk
 from ase.calculators.emt import EMT
 from ase.calculators.singlepoint import SinglePointCalculator
 
-from vcneb import VCNEB, ClampedPlaneFilter, clamped_plane_vcneb_boundary, cell_work_derivative
-from vcneb.core import cell_force_from_arrays
+from phoneb import VCNEB, ClampedPlaneFilter, clamped_plane_vcneb_boundary, cell_work_derivative
+from phoneb.core import cell_force_from_arrays
 
 
 def _cell():

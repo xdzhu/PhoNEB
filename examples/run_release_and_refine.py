@@ -21,7 +21,7 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from examples.run_toy_vcneb import ToyPhaseTransition
+from examples.run_toy_phoneb import ToyPhaseTransition
 from phoneb import Mode, build_mode_basis, mode_guided_path, run_vcneb
 
 

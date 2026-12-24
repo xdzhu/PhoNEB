@@ -6,7 +6,7 @@ This manual is the advanced companion to the short workflow in
 ## 1. Install and inspect
 
 ```bash
-python -m pip install -e ".[plot,mode]"
+python -m pip install "phoneb[plot,mode]"
 phoneb --version
 phoneb backends --json > backend-capabilities.json
 phoneb optimizers --json > optimizer-capabilities.json
@@ -17,8 +17,11 @@ PhoNEB declares ASE and NumPy as its direct base dependencies. ASE may itself
 install SciPy, Matplotlib, and other transitive dependencies; `plot` and
 `mode` explicitly require the minimum Matplotlib and SciPy versions used by
 the corresponding PhoNEB workflows. Add
-the `dev` extra only when running the test suite. The README's analytic toy
-run is the quickest executable check before configuring any DFT backend.
+the `dev` extra only when running the test suite. From the repository root, run `python examples/run_toy_phoneb.py`
+to check the analytic 0.25 eV barrier. To test a source checkout, install
+`python -m pip install -e ".[dev,mode,plot]" "ase==3.28.0"` and run
+`python -m pytest -q -s tests`. See [upgrade notes](UPGRADING.md)
+for changes in file and module names.
 The [three-image ASE/EMT CLI smoke](../examples/quickstart/ase_cu_fixed/README.md)
 then exercises the complete public JSON workflow without a DFT executable;
 its one-step result is an interface check, not a converged material path.
@@ -51,7 +54,7 @@ phoneb run phoneb.json --execute
 
 `prepare` is the source-of-truth input gate: it resolves paths relative to the
 JSON file, checks endpoint composition/order, creates the calculator-free
-initial trajectory, and writes `varneb_preflight.json`. It uses the tested
+initial trajectory, and writes `phoneb_preflight.json`. It uses the tested
 `log_strain`/automatic-mapping/MIC/translation-alignment defaults and can
 reject a configured minimum-distance or deformation threshold before any
 external executable is launched.
@@ -65,7 +68,7 @@ can launch first-principles programs. It never submits a Slurm job by itself.
 The initial path and preflight are checked again, and a prior execution in the
 same workdir is refused rather than overwritten. The public command prints
 a concise outcome and the path to
-`vcneb_summary.json`; `--full-summary` restores the full JSON on stdout.
+`phoneb_summary.json`; `--full-summary` restores the full JSON on stdout.
 The summary file is written in either mode. For a standard ASE
 calculator, set the following fields in `phoneb.json` (shown with a
 calculator-free toy class; substitute a reviewed material calculator and
@@ -109,9 +112,9 @@ The packaged advanced driver `python -m phoneb.material_runner` accepts either a
 ASE class (`--calculator module:Class`) or a PhoNEB factory
 (`--factory module:function`). The latter is preferred for QE, CP2K, ABINIT,
 and LAMMPS because pseudopotential/profile and file-protocol details remain
-explicit in the factory arguments. `examples/run_vcneb_ase.py` remains a
-compatibility wrapper for existing source-checkout jobs, and advanced
-`--resume-snapshot`/`--subspace-artifact` options remain on that driver.
+explicit in the factory arguments. Use `--resume-snapshot` for
+a saved band and `--subspace-artifact` for a prepared mode basis.
+The runner records the calculator settings in `phoneb_run_preflight.json`.
 
 `n_images` includes both fixed endpoints. A seven-image path therefore has
 five worker images. The default ordinary-NEB criterion is `0.10 eV/Å`; set a
@@ -197,7 +200,7 @@ the same VASP input settings as the image factory, while
 calculator that returns energy, forces, and (for variable-cell use) stress. VASP uses the specified inputs for every image. ABACUS keeps
 the calculator-specific files in the image directory; QE images must use
 `calculation='scf'`, `tstress=True`, and `tprnfor=True`. QE UPFs must be
-explicitly PBE-marked and pinned by the approved manifest. Set `PHONEB_PSEUDO_DIR` to the directory containing the UPF or PSP8 files for the examples below. Existing profiles using `VARNEB_PSEUDO_DIR` still work.
+explicitly PBE-marked and pinned by the approved manifest. Set `PHONEB_PSEUDO_DIR` to the directory containing the UPF or PSP8 files for the examples below.
 
 ### LAMMPS
 

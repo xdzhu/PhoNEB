@@ -12,8 +12,8 @@ from ase.mep import NEB
 from ase.mep.neb import ImprovedTangentMethod
 from ase.optimize import FIRE
 
-from vcneb import run_vcneb
-from vcneb.core import VCNEB, cell_force
+from phoneb import run_vcneb
+from phoneb.core import VCNEB, cell_force
 
 
 @pytest.mark.parametrize("energies", [

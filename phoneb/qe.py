@@ -242,8 +242,8 @@ def make_ase_espresso_factory(
             )
         calculator = Espresso(profile=active_profile, directory=str(image_dir), **deepcopy(supplied))
         if manifest_path is not None:
-            calculator.varneb_pseudopotential_manifest = str(manifest_path)
-            calculator.varneb_pseudopotential_report = pseudo_report
+            calculator.phoneb_pseudopotential_manifest = str(manifest_path)
+            calculator.phoneb_pseudopotential_report = pseudo_report
         return calculator
 
     return factory

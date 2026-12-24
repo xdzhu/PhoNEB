@@ -8,7 +8,7 @@ dist/
 tmp/
 local/
 runs/
-toy_vcneb_run/
+toy_phoneb_run/
 examples/quickstart/ase_cu_fixed/run/
 outputs/
 paper/

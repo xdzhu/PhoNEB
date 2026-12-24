@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "phoneb"
-version = "0.0.3"
+version = "0.0.4"
 description = "Phonon-guided variable-cell nudged elastic band calculations for crystal phase transitions"
 readme = "README.md"
 requires-python = ">=3.10"
@@ -27,11 +27,9 @@ dev = ["pytest>=7", "ruff>=0.4"]
 
 [project.scripts]
 phoneb = "phoneb.cli:main"
-varneb = "phoneb.cli:varneb_main"
-vcneb = "phoneb.cli:vcneb_main"
 
 [tool.setuptools.packages.find]
-include = ["phoneb*", "vcneb*"]
+include = ["phoneb*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

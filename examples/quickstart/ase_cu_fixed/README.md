@@ -1,29 +1,19 @@
-# Complete external-code-free CLI smoke
+# Run PhoNEB on copper
 
-Run from the repository root after installing PhoNEB and ASE:
+After installing PhoNEB, run these commands from the repository root.
 
 ```bash
-phoneb validate-config examples/quickstart/ase_cu_fixed/phoneb.json
-phoneb prepare examples/quickstart/ase_cu_fixed/phoneb.json
-phoneb run examples/quickstart/ase_cu_fixed/phoneb.json --execute
+cd examples/quickstart/ase_cu_fixed
+phoneb validate-config
+phoneb prepare
+phoneb run --execute
 ```
 
-This three-total-image, fixed-cell Cu path uses ASE's inexpensive EMT
-calculator. It exercises the same JSON, endpoint mapping, preparation,
-calculator dispatch, fixed-endpoint cache, and summary path as a material run,
-but it connects two translated representations of the same periodic state.
-The expected zero barrier is **not** a physical phase-transition prediction.
-No DFT program, pseudopotential, stress, cluster allocation, or scheduler
-submission is needed. `--execute` remains required because the command has
-the same safety boundary for all calculators.
+PhoNEB reads `phoneb.json` in this directory. The Cu endpoints differ by a
+lattice translation, so the expected barrier is zero. This three-image
+example uses ASE's EMT calculator and runs locally.
 
-The summary is `examples/quickstart/ase_cu_fixed/run/vcneb_summary.json`.
-With the specified one-step budget it should report `status: converged` and
-`final_max_generalized_force_eV_per_A` below the default 0.10-eV/Å gate.
-The public `phoneb run` command prints a short result line; the full audit
-record stays in that JSON file. Use `--full-summary` to echo the saved JSON
-to the terminal. The lower-level `python -m phoneb.material_runner` entry
-point retains full JSON on stdout by default.
-A second `run` in the same workdir is refused to protect its records. For
-another trial, change `workdir` in a copy of the JSON rather than overwriting
-the first run.
+Inspect `run/initial-phoneb.traj` for the initial band and
+`run/phoneb_summary.json` for the result. The summary should report
+`converged` and a maximum force below 0.10 eV/Å. To repeat the calculation,
+set `workdir` to a new directory in `phoneb.json`.

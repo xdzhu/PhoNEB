@@ -33,6 +33,7 @@ from . import (
     validate_periodic_path_lift,
     validate_image_calculators,
 )
+from .config import _check_workdir_layout
 from .executor import ThreadedCalculatorExecutor
 from .epitaxial_boundary import _load_clamped_run_boundary, _validate_clamped_run_options
 from .mode_subspace import _vcneb_x
@@ -159,7 +160,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     )
     climb_group = parser.add_mutually_exclusive_group()
     climb_group.add_argument("--climb", action="store_true", help="Enable climbing image explicitly")
-    climb_group.add_argument("--no-climb", action="store_true", help="Legacy explicit ordinary-NEB selection")
+    climb_group.add_argument("--no-climb", action="store_true", help="use ordinary NEB")
     parser.add_argument("--climb-after", type=int, default=None, help="Enable climbing image after this many ordinary-NEB steps")
     parser.add_argument("--mic", action="store_true", help="minimum-image endpoint interpolation; supplied chains are not implicitly unwrapped")
     parser.add_argument("--require-continuous-periodic-lift", action="store_true",
@@ -198,7 +199,6 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         default="both",
         help="endpoints evaluated by --static-only (default: both)",
     )
-    parser.add_argument("--legacy-label", action="store_true", help=argparse.SUPPRESS)
     return parser.parse_args(argv)
 
 
@@ -236,6 +236,7 @@ def main(argv: list[str] | None = None, *, symbol_loader=None) -> None:
         allow_tilt=allow_tilt, cell_scale_A=args.cell_scale,
     )
     workdir = Path(args.workdir).resolve()
+    _check_workdir_layout(workdir)
     workdir.mkdir(parents=True, exist_ok=True)
     supplied_chain = args.resume_snapshot or args.initial_chain
     if supplied_chain is None:
@@ -315,7 +316,7 @@ def main(argv: list[str] | None = None, *, symbol_loader=None) -> None:
         if args.resume_snapshot is not None and max(displacements) > 1e-8:
             raise ValueError("resume snapshot is outside the declared global mode subspace")
         if args.resume_snapshot is None:
-            raw_path = workdir / "initial-vcneb-unprojected.traj"
+            raw_path = workdir / "initial-phoneb-unprojected.traj"
             if raw_path.exists():
                 raise FileExistsError(f"refusing to replace raw initial chain: {raw_path}")
             write(raw_path, unprojected)
@@ -338,7 +339,7 @@ def main(argv: list[str] | None = None, *, symbol_loader=None) -> None:
             "initial_projection_displacements_vcneb_A": displacements,
             "source_sha256": artifact["source_sha256"],
         }
-    initial_path = workdir / "initial-vcneb.traj"
+    initial_path = workdir / "initial-phoneb.traj"
     if initial_path.exists():
         saved = read(initial_path, index=":")
         if len(saved) != len(images) or any(
@@ -348,7 +349,7 @@ def main(argv: list[str] | None = None, *, symbol_loader=None) -> None:
             or not np.allclose(old.positions, new.positions, atol=1e-12, rtol=0.0)
             for old, new in zip(saved, images)
         ):
-            raise FileExistsError("existing initial-vcneb.traj differs from the requested path")
+            raise FileExistsError("existing initial-phoneb.traj differs from the requested path")
     else:
         write(initial_path, images)
 
@@ -363,7 +364,7 @@ def main(argv: list[str] | None = None, *, symbol_loader=None) -> None:
     config_source = None if args.config_source is None else Path(args.config_source).resolve()
     metadata = {
         "status": "preflight",
-        "driver": "vcneb.material_runner",
+        "driver": "phoneb.material_runner",
         "calculator": args.calculator,
         "factory": args.factory,
         "calculator_parameters": parameters,
@@ -404,7 +405,7 @@ def main(argv: list[str] | None = None, *, symbol_loader=None) -> None:
         "calculator_validation": "not_instantiated_validate_only" if args.validate_only else "factory_configuration_only",
         "calculator_reports": [],
     }
-    preflight_path = workdir / "vcneb_preflight.json"
+    preflight_path = workdir / "phoneb_run_preflight.json"
     if preflight_path.exists():
         previous = json.loads(preflight_path.read_text(encoding="utf-8"))
         previous_boundary = previous.get("mechanical_boundary")
@@ -414,7 +415,7 @@ def main(argv: list[str] | None = None, *, symbol_loader=None) -> None:
         json.dumps(metadata, indent=2, sort_keys=True) + "\n", encoding="utf-8"
     )
     if args.validate_only:
-        print(f"[OK] ASE VCNEB preflight passed: {workdir / 'vcneb_preflight.json'}")
+        print(f"[OK] PhoNEB preflight passed: {workdir / 'phoneb_run_preflight.json'}")
         return
 
     if args.factory:
@@ -447,7 +448,7 @@ def main(argv: list[str] | None = None, *, symbol_loader=None) -> None:
     )
     metadata["calculator_validation"] = "runtime_instantiated"
     metadata["calculator_reports"] = [report.to_dict() for report in reports]
-    (workdir / "vcneb_preflight.json").write_text(
+    (workdir / "phoneb_run_preflight.json").write_text(
         json.dumps(metadata, indent=2, sort_keys=True) + "\n", encoding="utf-8"
     )
 
@@ -539,11 +540,11 @@ def main(argv: list[str] | None = None, *, symbol_loader=None) -> None:
         maximum_cell_step=args.maximum_cell_step,
         fmax=args.fmax,
         steps=args.steps,
-        logfile=workdir / "vcneb.opt.log",
-        trajectory=workdir / "vcneb.traj",
+        logfile=workdir / "phoneb.opt.log",
+        trajectory=workdir / "phoneb.traj",
         snapshot_dir=workdir / "snapshots",
         candidate_step_manifest=workdir / "candidate_step_manifest.jsonl",
-        failure_report=workdir / "vcneb_failure.json",
+        failure_report=workdir / "phoneb_failure.json",
     )
     barrier, reaction = chain.barrier()
     final_force = chain.gradient_norm(-chain.get_forces())
@@ -561,15 +562,15 @@ def main(argv: list[str] | None = None, *, symbol_loader=None) -> None:
         "path_diagnostics": chain.path_diagnostics(),
         "saddle_diagnostics": chain.saddle_diagnostics(),
     }
-    (workdir / "vcneb_summary.json").write_text(
+    (workdir / "phoneb_summary.json").write_text(
         json.dumps(summary, indent=2, sort_keys=True) + "\n", encoding="utf-8"
     )
     if args.summary_format == "brief":
         print(
-            f"{'VARNEB' if args.legacy_label else 'PhoNEB'} {summary['status']}: {summary['n_images']} images, "
+            f"PhoNEB {summary['status']}: {summary['n_images']} images, "
             f"fmax={summary['final_max_generalized_force_eV_per_A']:.6g} eV/A, "
             f"barrier={summary['barrier_enthalpy_eV']:.6g} eV; "
-            f"summary: {workdir / 'vcneb_summary.json'}"
+            f"summary: {workdir / 'phoneb_summary.json'}"
         )
     else:
         print(json.dumps(summary, indent=2, sort_keys=True))

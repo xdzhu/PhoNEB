@@ -104,5 +104,5 @@ python -m phoneb.material_runner \
 stress，不能当作纯固定胞NEB。当前不支持与全局模式子空间artifact隐式组合；
 此组合会明确报错，需另外定义与验证交集，不静默截去自由度。
 
-`varneb_preflight.json`和最终summary记录引用文件SHA256、固定行、法向、
+`phoneb_preflight.json`和最终summary记录引用文件SHA256、固定行、法向、
 倾斜策略、开放自由度及尺度；既有目录不能悄悄改成另一机械边界。

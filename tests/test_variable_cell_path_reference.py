@@ -12,7 +12,7 @@ from ase.calculators.calculator import Calculator, all_changes
 from ase.mep import NEB
 from ase.optimize import FIRE
 
-from vcneb.core import VCNEB
+from phoneb.core import VCNEB
 
 fd = pytest.importorskip(
     "ase.calculators.fd", reason="coupled-path reference requires ASE >= 3.24"
@@ -40,7 +40,7 @@ class CartesianReference(Calculator):
     """Two dummy x coordinates represent u,z with a Euclidean metric.
 
     Separate dummy atoms give the same max-component stopping norm as the
-    separate active atomic and cell rows in VARNEB; no NEB code is copied.
+    separate active atomic and cell rows in PhoNEB; no NEB code is copied.
     """
 
     implemented_properties = ["energy", "forces"]
@@ -93,7 +93,7 @@ def test_complete_coupled_path_matches_ase_and_analytic_saddle():
         chain.climb = neb.climb = climb
         kwargs = dict(dt=0.05, dtmax=0.2, maxstep=0.05, logfile=None)
         actual_opt, reference_opt = FIRE(chain, **kwargs), FIRE(neb, **kwargs)
-        assert actual_opt.run(fmax=threshold, steps=1500), "VARNEB did not converge"
+        assert actual_opt.run(fmax=threshold, steps=1500), "PhoNEB did not converge"
         assert reference_opt.run(fmax=threshold, steps=1500), "ASE did not converge"
 
         expected = np.array([a.positions[:, 0] for a in reference])

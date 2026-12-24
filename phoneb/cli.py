@@ -1,4 +1,4 @@
-"""PhoNEB commands and legacy configuration defaults."""
+"""Command-line interface for PhoNEB."""
 
 from __future__ import annotations
 
@@ -139,10 +139,10 @@ def _write_template(path: str, *, force: bool) -> int:
     return 0
 
 
-def _validate_config(path: str, *, legacy: bool = False) -> int:
+def _validate_config(path: str) -> int:
     config = RunConfig.from_file(path)
     print(
-        f"valid {'VARNEB' if legacy else 'PhoNEB'} config: backend={config.backend}, "
+        f"valid PhoNEB config: backend={config.backend}, "
         f"n_images={config.n_images}, fmax={config.fmax_ev_per_angstrom:g} eV/A, "
         f"mapping={config.mapping}, cell_interpolation={config.cell_interpolation}"
     )
@@ -151,12 +151,12 @@ def _validate_config(path: str, *, legacy: bool = False) -> int:
 
 def _prepare_config(path: str) -> int:
     config, report_path = prepare_run(path)
-    print(f"prepared calculator-free path: {config.workdir / 'initial-vcneb.traj'}")
+    print(f"prepared calculator-free path: {config.workdir / 'initial-phoneb.traj'}")
     print(f"wrote preflight report: {report_path}")
     return 0
 
 
-def _run_config(path: str, *, full_summary: bool = False, legacy: bool = False) -> int:
+def _run_config(path: str, *, full_summary: bool = False) -> int:
     """Execute the packaged material runner from an explicit reviewed config."""
 
     config = RunConfig.from_file(path)
@@ -179,7 +179,7 @@ def _run_config(path: str, *, full_summary: bool = False, legacy: bool = False) 
     if config.workdir.exists() and (
         any(config.workdir.glob("image_[0-9]*"))
         or any((config.workdir / name).exists() for name in (
-            "vcneb.opt.log", "vcneb.traj", "vcneb_summary.json", "ase_static_summary.json",
+            "phoneb.opt.log", "phoneb.traj", "phoneb_summary.json", "ase_static_summary.json",
             "image_cache", "snapshots",
         ))
     ):
@@ -230,17 +230,16 @@ def _run_config(path: str, *, full_summary: bool = False, legacy: bool = False) 
             argv += [name, str(value)]
     from .material_runner import main as run_material
 
-    if legacy:
-        argv.append("--legacy-label")
     run_material(argv)
     return 0
 
 
 def build_parser(prog: str = "phoneb") -> argparse.ArgumentParser:
-    config_name = "phoneb.json" if prog == "phoneb" else "varneb.json"
+    config_name = "phoneb.json"
     parser = argparse.ArgumentParser(
         prog=prog,
-        description="PhoNEB: calculator-agnostic variable-cell nudged elastic band tools.",
+        epilog="Start with phoneb init to create phoneb.json, then edit the endpoints and calculator settings.",
+        description="PhoNEB calculates crystal transition paths with the variable-cell nudged elastic band method.",
     )
     parser.add_argument("--version", action="version", version=__version__)
     subparsers = parser.add_subparsers(dest="command")
@@ -285,16 +284,12 @@ def build_parser(prog: str = "phoneb") -> argparse.ArgumentParser:
     return parser
 
 
-def varneb_main() -> int:
-    return main("varneb")
-
-
-def vcneb_main() -> int:
-    return main("vcneb")
-
-
 def main(prog: str = "phoneb") -> int:
-    args = build_parser(prog).parse_args()
+    parser = build_parser(prog)
+    args = parser.parse_args()
+    if args.command is None:
+        parser.print_help()
+        return 0
     try:
         if args.command == "backends":
             return _print_backends(args.json)
@@ -305,13 +300,13 @@ def main(prog: str = "phoneb") -> int:
         if args.command == "init":
             return _write_template(args.path, force=args.force)
         if args.command == "validate-config":
-            return _validate_config(args.path, legacy=prog != "phoneb")
+            return _validate_config(args.path)
         if args.command == "prepare":
             return _prepare_config(args.path)
         if args.command == "run":
             if not args.execute:
                 raise ValueError("run requires --execute; use prepare for calculator-free validation")
-            return _run_config(args.path, full_summary=args.full_summary, legacy=prog != "phoneb")
+            return _run_config(args.path, full_summary=args.full_summary)
     except (FileExistsError, OSError, ValueError, json.JSONDecodeError) as exc:
         print(f"{prog}: {exc}", file=sys.stderr)
         return 2

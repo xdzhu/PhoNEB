@@ -397,7 +397,7 @@ Voigt `xx,yy,zz,yz,xz,xy`）：
 `0.10 eV/A`，作为普通 NEB 的默认验收阈值；更严格的 `0.05/0.03 eV/A`
 只能作为显式指定的研究协议，而不是默认物理精度。报告必须同时写明原始
 summary 中的 `fmax_target_eV_per_A`、复审阈值和最终广义力，避免把不同阈值的
-结果混作同一精度等级。`scripts/audit_vcneb_result.py`
+结果混作同一精度等级。结果检查脚本
 的 `--fmax-target` 只用于对已完成 summary 进行显式复审；它不修改原始轨迹、
 calculator 设置或运行时停止条件。
 

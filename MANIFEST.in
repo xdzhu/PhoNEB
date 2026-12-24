@@ -1,10 +1,9 @@
-include LICENSE README.md README_VCNEB.md
+include LICENSE README.md
 recursive-include docs *.md
 recursive-include examples/quickstart *.md *.vasp *.json
 prune examples/quickstart/ase_cu_fixed/run
 include examples/material_profiles/abinit_gan_pseudodojo_sr_manifest.json
 recursive-include phoneb *.py
-recursive-include vcneb *.py
 prune tests
 global-exclude *.pyc
 include examples/analyze_path_gamma_modes.py
@@ -12,8 +11,7 @@ include examples/compare_initial_cell_paths.py
 include examples/compare_mode_path_variants.py
 include examples/run_finite_difference_report.py
 include examples/run_release_and_refine.py
-include examples/run_toy_vcneb.py
-include examples/run_vcneb_ase.py
+include examples/run_toy_phoneb.py
 prune paper
 prune submission
 prune outputs

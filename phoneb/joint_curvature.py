@@ -1,7 +1,7 @@
 """Local atomic--symmetric-strain enthalpy coordinates for saddle diagnostics.
 
 These coordinates deliberately exclude cell rotations and retain the same
-fractional-atom/deformation convention as :mod:`vcneb.core`.  A Hessian at a
+fractional-atom/deformation convention as :mod:`phoneb.core`.  A Hessian at a
 nonstationary image is only a *local curvature diagnostic*, never by itself a
 transition-state certificate.
 """

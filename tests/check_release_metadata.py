@@ -27,6 +27,9 @@ def main(argv: list[str] = ()) -> None:
     args = parser.parse_args(argv)
     pyproject = (ROOT / "pyproject.toml").read_text(encoding="utf-8")
     assert _project_field(pyproject, "name") == "phoneb"
+    scripts = pyproject.split("[project.scripts]", 1)[1].split("[", 1)[0].strip()
+    assert scripts == 'phoneb = "phoneb.cli:main"'
+    assert 'include = ["phoneb*"]' in pyproject
     version = _project_field(pyproject, "version")
     assert re.fullmatch(r"\d+\.\d+\.\d+", version)
     version_source = (ROOT / "phoneb" / "version.py").read_text(encoding="utf-8")

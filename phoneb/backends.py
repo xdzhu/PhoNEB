@@ -4,9 +4,7 @@ The VCNEB core deliberately knows nothing about an external executable.  This
 module is the small public boundary between the core and calculator adapters:
 each factory receives an image index, an :class:`ase.Atoms` object and a
 private image directory, and returns an ASE-compatible calculator exposing
-energy and forces (plus stress for variable-cell paths). Existing ``vcneb.vasp``, ``vcneb.abacus`` and
-``vcneb.qe`` modules remain available for backwards compatibility; this module
-only gives them a uniform discovery and user-facing entry point.
+energy and forces (plus stress for variable-cell paths).
 
 ABINIT, LAMMPS and CP2K are optional ASE integrations.  They are never imported at
 module import time, so installing PhoNEB does not require either executable.
@@ -76,7 +74,7 @@ def make_ase_calculator_factory(
         image_dir.mkdir(parents=True, exist_ok=True)
         instance = calculator(**params)
         try:
-            instance.varneb_directory = str(image_dir)
+            instance.phoneb_directory = str(image_dir)
         except Exception:
             pass
         return instance
@@ -105,27 +103,27 @@ _BACKENDS: tuple[BackendSpec, ...] = (
         "Any reviewed ASE calculator; energy/forces required, stress for variable-cell.",
     ),
     BackendSpec(
-        "abacus", "vcneb.abacus", "abacus", True, "validated",
+        "abacus", "phoneb.abacus", "abacus", True, "validated",
         "GaN path validated; requires an optional ASE ABACUS adapter or custom factory.",
     ),
     BackendSpec(
-        "vasp", "vcneb.vasp", "vasp_std", True, "validated",
+        "vasp", "phoneb.vasp", "vasp_std", True, "validated",
         "VASP input checks, exact POSCAR lattice round-trip and endpoint caching.",
     ),
     BackendSpec(
-        "qe", "vcneb.qe", "pw.x", True, "validated",
+        "qe", "phoneb.qe", "pw.x", True, "validated",
         "GaN B4-to-B1 45.7-GPa material path validated; pin the UPF and SCF settings.",
     ),
     BackendSpec(
-        "lammps", "vcneb.backends", "lammps", True, "adapter",
+        "lammps", "phoneb.backends", "lammps", True, "adapter",
         "ASE LAMMPS static force/stress adapter; validate potential and units.",
     ),
     BackendSpec(
-        "cp2k", "vcneb.backends", "cp2k_shell", True, "validated",
+        "cp2k", "phoneb.backends", "cp2k_shell", True, "validated",
         "GaN B4-to-B1 45.7-GPa material path validated; pin basis/potential and MPI affinity.",
     ),
     BackendSpec(
-        "abinit", "vcneb.backends", "abinit", True, "validated",
+        "abinit", "phoneb.backends", "abinit", True, "validated",
         "GaN B4-to-B1 45.7-GPa material path validated; pin pseudopotentials and cutoffs.",
     ),
 )
@@ -274,7 +272,7 @@ def make_ase_cp2k_factory(
         if len(str(requested)) <= 72:
             return str(requested), str(image_dir)
         digest = hashlib.sha256(str(image_dir.resolve()).encode()).hexdigest()[:12]
-        short_dir = Path(tempfile.gettempdir()) / f"varneb-cp2k-{digest}"
+        short_dir = Path(tempfile.gettempdir()) / f"phoneb-cp2k-{digest}"
         short_dir.mkdir(parents=True, exist_ok=True)
         for suffix in (".inp", ".out", ".pos"):
             link = image_dir / f"cp2k{suffix}"
@@ -300,7 +298,7 @@ def make_ase_cp2k_factory(
             def __init__(self) -> None:
                 super().__init__(directory=str(image_dir), label="cp2k", **params)
                 self.command = command
-                self.varneb_directory = original_directory
+                self.phoneb_directory = original_directory
 
             def calculate(self, atoms=None, properties=None, system_changes=all_changes):
                 Calculator.calculate(self, atoms, properties, system_changes)
@@ -434,7 +432,7 @@ def make_ase_abinit_factory(
             raise ValueError("ABINIT command must not be empty")
         executable = tokens[-1]
         prefix = tokens[:-1]
-        runner = image_dir / "varneb_abinit_runner.sh"
+        runner = image_dir / "phoneb_abinit_runner.sh"
         runner.write_text(
             "#!/bin/sh\n"
             "set -eu\n"
@@ -449,9 +447,9 @@ def make_ase_abinit_factory(
             "/^[[:space:]]*pseudos[[:space:]]*/ {skip=1; "
             "if ($0 ~ /\"[[:space:]]*$/) skip=0; next} "
             "skip {if ($0 ~ /\"[[:space:]]*$/) skip=0; next} "
-            "{print}' \"$input\" > abinit.varneb.in\n"
+            "{print}' \"$input\" > abinit.phoneb.in\n"
             "{\n"
-            "  printf '%s\\n' abinit.varneb.in abinit.abo abinit.tmp abinito abinito\n"
+            "  printf '%s\\n' abinit.phoneb.in abinit.abo abinit.tmp abinito abinito\n"
             "  printf '%s\\n' \"$pseudo\" | tr ',' '\\n' | sed 's/^\\\"//; s/\\\"$//'\n"
             "} > abinit.files\n"
             f"exec {shlex.quote(executable)} < abinit.files\n",
@@ -461,9 +459,9 @@ def make_ase_abinit_factory(
         launch = " ".join(shlex.quote(token) for token in [*prefix, str(runner)])
         profile = AbinitProfile(launch, pp_paths=profile_paths)
         calculator = Abinit(profile=profile, directory=str(image_dir), **supplied)
-        calculator.varneb_directory = str(image_dir)
+        calculator.phoneb_directory = str(image_dir)
         if manifest_path is not None:
-            calculator.varneb_pseudopotential_manifest = str(manifest_path)
+            calculator.phoneb_pseudopotential_manifest = str(manifest_path)
         return calculator
 
     return factory

@@ -7,7 +7,7 @@ import pytest
 from ase import Atoms
 from ase.calculators.calculator import Calculator, all_changes
 
-from vcneb import (
+from phoneb import (
     ModePlane, ReferenceCellCoordinates, interpolate_vcneb, run_vcneb,
     strict_mode_subspace_for_vcneb,
 )

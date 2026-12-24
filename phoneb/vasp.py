@@ -516,7 +516,7 @@ def make_ase_vasp_factory(
     ``KPOINTS`` and the licensed ``POTCAR``.  The bundle is parsed and checked
     once before the first image is constructed; every image then receives its
     own directory and the same frozen static-SCF contract.  This is the VASP
-    counterpart of the generic ASE factories in :mod:`vcneb.backends`.
+    counterpart of the generic ASE factories in :mod:`phoneb.backends`.
     """
 
     if parameters is not None and overrides is not None:

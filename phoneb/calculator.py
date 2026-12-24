@@ -98,7 +98,7 @@ def inspect_calculator(
     stress_declared = not declared or "stress" in declared
     has_stress = has_stress_method and stress_declared
 
-    raw_directory = getattr(calculator, "varneb_directory", None)
+    raw_directory = getattr(calculator, "phoneb_directory", None)
     if raw_directory is None:
         raw_directory = getattr(calculator, "directory", None)
     # LAMMPS keeps its real files under ``tmp_dir`` and CP2K uses a label

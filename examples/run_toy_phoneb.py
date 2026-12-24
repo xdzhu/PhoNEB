@@ -96,7 +96,7 @@ def make_endpoint(qx: float, exx: float) -> Atoms:
 
 
 def main() -> None:
-    out = Path("toy_vcneb_run")
+    out = Path("toy_phoneb_run")
     out.mkdir(exist_ok=True)
 
     initial = make_endpoint(0.25, 0.0)
@@ -120,8 +120,8 @@ def main() -> None:
         optimizer="FIRE",
         fmax=0.01,
         steps=300,
-        logfile=out / "toy-vcneb.log",
-        trajectory=out / "toy-vcneb.traj",
+        logfile=out / "toy-phoneb.log",
+        trajectory=out / "toy-phoneb.traj",
         snapshot_dir=out / "snapshots",
     )
     chain.write_chain(out / "final-chain.traj")

@@ -9,7 +9,7 @@ import pytest
 from ase import Atoms
 from ase.io import write
 
-from vcneb.config import RunConfig, prepare_run
+from phoneb.config import RunConfig, prepare_run
 
 
 def test_prepare_run_uses_safe_geometry_defaults(tmp_path) -> None:
@@ -18,7 +18,7 @@ def test_prepare_run_uses_safe_geometry_defaults(tmp_path) -> None:
     final.set_cell([5.2, 5.2, 5.2], scale_atoms=True)
     write(tmp_path / "initial.vasp", initial, format="vasp", direct=True, vasp5=True)
     write(tmp_path / "final.vasp", final, format="vasp", direct=True, vasp5=True)
-    config_path = tmp_path / "varneb.json"
+    config_path = tmp_path / "phoneb.json"
     config_path.write_text(json.dumps({
         "schema_version": 1,
         "backend": "abinit",
@@ -33,7 +33,7 @@ def test_prepare_run_uses_safe_geometry_defaults(tmp_path) -> None:
     assert isinstance(config, RunConfig)
     assert config.mapping == "auto"
     assert config.cell_interpolation == "log_strain"
-    assert (config.workdir / "initial-vcneb.traj").is_file()
+    assert (config.workdir / "initial-phoneb.traj").is_file()
     report = json.loads(report_path.read_text(encoding="utf-8"))
     assert report["calculator_attached"] is False
     assert report["initial_path_geometry"]["valid"] is True
@@ -47,13 +47,13 @@ def test_prepare_refuses_to_replace_a_changed_chain(tmp_path) -> None:
     final.positions[1, 2] = 1.0
     write(tmp_path / "initial.vasp", initial, format="vasp", direct=True, vasp5=True)
     write(tmp_path / "final.vasp", final, format="vasp", direct=True, vasp5=True)
-    config_path = tmp_path / "varneb.json"
+    config_path = tmp_path / "phoneb.json"
     config_path.write_text(json.dumps({
         "schema_version": 1, "backend": "ase", "initial": "initial.vasp",
         "final": "final.vasp", "workdir": "run",
     }), encoding="utf-8")
     prepare_run(config_path)
-    trajectory = tmp_path / "run" / "initial-vcneb.traj"
+    trajectory = tmp_path / "run" / "initial-phoneb.traj"
     saved = trajectory.read_bytes()
     final.positions[1, 2] = 1.2
     write(tmp_path / "final.vasp", final, format="vasp", direct=True, vasp5=True)
@@ -83,7 +83,7 @@ def test_identity_mapping_rejects_reordered_endpoint(tmp_path) -> None:
     final = Atoms("ClNa", positions=[[0, 0, 0], [1, 1, 1]], cell=[4, 4, 4], pbc=True)
     write(tmp_path / "initial.vasp", initial, format="vasp", direct=True, vasp5=True)
     write(tmp_path / "final.vasp", final, format="vasp", direct=True, vasp5=True)
-    config_path = tmp_path / "varneb.json"
+    config_path = tmp_path / "phoneb.json"
     config_path.write_text(json.dumps({
         "schema_version": 1,
         "backend": "vasp",
@@ -122,7 +122,7 @@ def test_config_file_rejects_silent_coercions_and_typo(
         "workdir": "run",
     }
     payload[field] = value
-    path = tmp_path / "varneb.json"
+    path = tmp_path / "phoneb.json"
     path.write_text(json.dumps(payload), encoding="utf-8")
     with pytest.raises(ValueError, match=message):
         RunConfig.from_file(path)
@@ -138,7 +138,7 @@ def test_config_file_rejects_silent_coercions_and_typo(
 def test_config_file_rejects_invalid_shape_or_calculator_typo(
     tmp_path, payload, message
 ) -> None:
-    path = tmp_path / "varneb.json"
+    path = tmp_path / "phoneb.json"
     path.write_text(json.dumps(payload), encoding="utf-8")
     with pytest.raises(ValueError, match=message):
         RunConfig.from_file(path)
