@@ -1,0 +1,5 @@
+* text=auto eol=lf
+*.traj binary
+*.npz binary
+*.csv -text whitespace=cr-at-eol
+B4_CONTCAR -text -whitespace

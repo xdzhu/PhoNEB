@@ -1,0 +1,42 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "phoneb"
+version = "0.0.3"
+description = "Phonon-guided variable-cell nudged elastic band calculations for crystal phase transitions"
+readme = "README.md"
+requires-python = ">=3.10"
+license = "GPL-3.0-or-later"
+authors = [{name = "PhoNEB developers"}]
+dependencies = [
+  "ase>=3.23",
+  "numpy>=1.22",
+]
+
+[project.urls]
+Homepage = "https://github.com/xdzhu/PhoNEB"
+Repository = "https://github.com/xdzhu/PhoNEB"
+Issues = "https://github.com/xdzhu/PhoNEB/issues"
+
+[project.optional-dependencies]
+plot = ["matplotlib>=3.6"]
+mode = ["scipy>=1.10"]
+dev = ["pytest>=7", "ruff>=0.4"]
+
+[project.scripts]
+phoneb = "phoneb.cli:main"
+varneb = "phoneb.cli:varneb_main"
+vcneb = "phoneb.cli:vcneb_main"
+
+[tool.setuptools.packages.find]
+include = ["phoneb*", "vcneb*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+markers = [
+  "historical: material-study workflows or reproduction of archived results; requires the corresponding original runtime and data",
+  "current: explicitly retain a generic algorithm test in the current acceptance suite",
+  "requires_data(*paths): local archived files required to run this test, relative to the repository root",
+]

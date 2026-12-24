@@ -1,0 +1,17 @@
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.venv/
+build/
+dist/
+tmp/
+local/
+runs/
+toy_vcneb_run/
+examples/quickstart/ase_cu_fixed/run/
+outputs/
+paper/
+*.log
+submission/
+examples/replay_gan_release.py

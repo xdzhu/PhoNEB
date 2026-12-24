@@ -1,0 +1,172 @@
+# Mode evaluations under the same clamped-plane boundary as PhoNEB
+
+`ClampedModeCoordinates` bridges the existing exact active-cell chart to
+`CalculatorModeEvaluator` and the ordinary fixed-Q orthogonal optimizer.
+It is calculator independent: energy, forces and stress come from the same
+ASE-compatible factory and raw-output validator, not a second backend API.
+This implementation is not a material conditional-PES/TS/prediction certificate.
+
+## Geometry and units
+
+For row cells, with explicit scale L in Angstrom:
+
+```text
+H = H0 @ [I + sum_j (y_cell,j/L) D_j].T
+s = s0 + u @ inv(H0)
+```
+
+The D matrices are exactly the one/three Frobenius-orthonormal cell directions
+of the caller's `ClampedPlaneBoundary`, also used by endpoint and path
+optimization. Two substrate row vectors remain fixed, not just their stresses.
+Open tilts are generally nonsymmetric deformation, not six symmetric strains.
+All atomic u and scaled cell y coordinates have units Angstrom; physical
+gradient is eV/Angstrom. H=E+PV uses compressive-positive P in eV/Angstrom³,
+raw ASE tensile-positive stress and actual volume. NEB/spring/CI forces are
+never used. An externally prescribed substrate strain is not a relaxable
+coordinate in this chart.
+
+The historical `ReferenceCellCoordinates` convention (atomic Angstrom plus
+six dimensionless symmetric strains) and its exact serialized evaluator
+contract remain unchanged. Do not reuse its 42-coordinate Hf4O8 plane as a
+39-coordinate clamped plane, or copy dimensionless-strain metric weights
+without the required L conversion. For a mass-metric mode plane here, atomic
+weights are masses in amu and scaled-cell weights must also be explicitly
+declared in amu; Q then has sqrt(amu)*Angstrom units. There is no universal
+relative atomic/cell metric or automatic phonon assignment.
+
+## Use the declared common reference and periodic lift
+
+```python
+from phoneb import ClampedModeCoordinates, CalculatorModeEvaluator
+
+# boundary is exactly the boundary already used by endpoints/PhoNEB.
+chart = ClampedModeCoordinates(reference_atoms, boundary=boundary,
+                               cell_scale_A=registered_cell_scale)
+coordinates = chart.from_atoms(ordered_unwrapped_path_image)
+evaluator = CalculatorModeEvaluator(
+    chart, existing_fixed_ASE_factory, workdir=fresh_directory,
+    calculator_id=registered_physical_contract_id,
+    result_validator=existing_raw_SCF_validator,
+    validation_id=registered_validator_id,
+    pressure_eV_per_A3=registered_pressure,
+    minimum_distance_A=registered_geometry_limit,
+)
+potential_eV, physical_gradient_eV_A = evaluator(coordinates)
+```
+
+`from_atoms` requires an already registered atom order, frame, origin and
+continuous periodic lift. It does no nearest-image wrapping, symmetry repair,
+rotation fit or atom rematching. A full-cell displacement remains a full-cell
+displacement. Incompatible substrate/species/constraints are rejected.
+Reference accessors return copies; calculator data are not attached to chart
+geometry copies. A common reference permits both escape candidates to be
+represented without an image-specific gauge or reference fit.
+
+Use a `ModePlane` of matching dimension, metric and reference. Source modes
+must first be transported into that declared coordinate chart and normalized
+explicitly; an arbitrary linear combination is not a new phonon eigenvector.
+The existing `relax_orthogonal_at_q` accepts the evaluator, explicit rigid
+translation gauge from `chart.rigid_translation_directions()`, and a trial
+geometry validator. For safeguarded BFGS that validator is mandatory and
+runs before any calculator call. Orthogonal-gradient convergence is not a
+positive-curvature, competing-branch or global-minimum certificate; all
+`branch_outcomes` must be retained.
+
+The safeguarded check also applies if the two Q coordinates and explicit
+frozen directions span the full chart. There is then no orthogonal
+optimization: an invalid geometry is rejected before any energy call, and
+an accepted point is evaluated exactly once. An empty projected gradient
+is not evidence that an unmeasured physical direction is stable.
+
+The whole-grid `sample_conditional_mode_surface` now forwards the same
+`optimizer`, `trial_validator`, `initial_trust_radius` and
+`include_frozen_start` options. Thus an explicitly guarded clamped calculation
+does not lose its pre-evaluation geometry screen when moved from one point
+to a grid. The default remains L-BFGS-B for compatibility; use safeguarded
+BFGS with the registered geometry validator for geometry-limited DFT trials.
+This does not alter the calculator's electronic inputs or select material
+modes, branches or tolerances.
+
+```python
+surface = sample_conditional_mode_surface(
+    plane, registered_q1, registered_q2, evaluator,
+    energy_unit="eV", potential_kind="E", boundary_condition=boundary_id,
+    frozen_directions=chart.rigid_translation_directions(),
+    starts=registered_starts, include_frozen_start=True,
+    optimizer="safeguarded_bfgs", trial_validator=registered_geometry_validator,
+    initial_trust_radius=registered_metric_radius,
+)
+```
+
+Grid `n_evaluations` now includes callbacks from **every** supplied start,
+including unconverged candidates, not just the selected candidate. The
+single-point legacy `n_evaluations` still describes its selected start;
+`total_n_evaluations` sums complete branch outcomes. Older multi-start records
+without those outcomes have an unknown total, not a selected-only estimate.
+Callback counts include exact-cache hits and final verification calls; they
+are not unique new SCFs or core-hours. Audit the evaluator's source IDs,
+failed attempts and actual preparation resources separately.
+
+The grid also retains `surface.point_records[j_q2][i_q1]`: complete defensive,
+read-only copies of each `ConditionalModePoint` and its `branch_outcomes`,
+including unselected or gradient-unconverged starts. The legacy selected-start
+count and total grid count remain distinct. No extra evaluator calls are made
+to retain this evidence. Manually imported older grids default to an empty
+record tuple, meaning unavailable provenance, not zero attempted starts.
+Every recorded node must agree with its grid Q, selected coordinates/energy/
+residual/start and all-start count; incomplete or inconsistent records fail.
+A node where no start converges still raises the original error instead of
+inventing a point. Raw backend failures and preparation costs must be kept in
+the calculator's separate audit ledger. These records are not curvature,
+global-minimum or branch-continuity certificates.
+
+## Recovery does not change the physical experiment
+
+The evaluator records the substrate, tilt policy, deformation basis, L,
+reference geometry, declared calculator and validator IDs, pressure and
+geometry limit. Changed tilt/scale/reference/backend IDs reject resume.
+Exact completed coordinates reuse cache; failed/partial directories remain
+and retried evaluations use fresh directories. Upstream raw-input/log audits
+must still prove the declared calculator ID: a string alone does not do that.
+Only complete evaluations enter `n_new_evaluations`; failed attempts and
+preparation costs must also be counted from their original provenance.
+
+Native 6-component ASE stress is accepted; raw 3x3 stress must be symmetric.
+It is checked before ASE's conversion can average a nonsymmetric tensor.
+Geometry mutation or invalid E/F/stress never becomes a valid cached result.
+
+## Optional cumulative evaluation-attempt budget
+
+`CalculatorModeEvaluator(..., max_evaluation_attempts=registered_limit)`
+limits fresh reserved evaluation attempts across the entire workdir, including
+failed/partial output and process restarts. The default `None` retains the
+legacy uncapped flow and its exact physical cache contract. A capped namespace
+stores a separate immutable operational policy; no electronic setting,
+geometry chart or physical cache identity changes. Choose/publish the limit
+with the experimental plan, not after viewing held-out labels.
+
+Geometry validation and exact completed cache reuse precede admission. A
+fresh attempt reserves an exclusive indexed marker before the factory is
+invoked. Failure/interruption does not refund the slot, even if the factory
+never starts. Exhaustion raises before any new calculator call. Resume must
+keep the same policy and complete reservation history; missing, corrupted,
+inconsistent or over-budget records are rejected, not regenerated. The cap
+cannot be retroactively attached to an old uncapped workdir, removed or raised
+through ordinary resume. Any reviewed continuation requires a separately
+audited operational decision; this API does not make it automatically.
+
+`n_evaluation_attempts` reports cumulative conservative reservations (legacy
+uncapped workdirs count preserved eval directories). `n_new_evaluations` keeps
+its old meaning of completed new evaluations in the current process. Cache
+hits consume no attempt; an interrupted reservation can consume one without
+spending DFT time. Neither count is a backend SCF count, electronic iteration
+count, core-hours, full preparation cost or successful material prediction.
+Continue to audit native outputs and actual resource use separately.
+
+For measured performance, distinguish an attempt reservation, a completed
+calculator callback, a fresh native SCF and an allocation's core-hours.
+Charge the full same-chain history, not just its final converged segment;
+count shared exact source calls once, but do not merge different new calls
+merely because their structures or result hashes agree. Endpoint/reference
+preparation, failed starts and local conditional relaxations are separate
+cost categories, not free work.
