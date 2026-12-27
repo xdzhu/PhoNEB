@@ -5,7 +5,8 @@ from dataclasses import dataclass
 import numpy as np
 from ase.units import GPa
 
-from .core import VCNEB, deformation_from_cell
+from ._geometry import _validate_chain_compatibility, deformation_from_cell
+from .core import VCNEB
 from .epitaxial_boundary import _plane_directions
 from .slab_boundary import _inplane_directions
 
@@ -110,7 +111,6 @@ class CellBoundary:
     def solver_options(self, images, options, *, reference=None, modes=None, selected=None,
                        complete_endpoint=False, degeneracy_cm1=0.1):
         """Handle explicitly supplied joint atom/cell directions without clipping."""
-        from .core import _validate_chain_compatibility
         _validate_chain_compatibility(images)
         options = options.copy()
         if "cell_mask" in options or "pressure" in options or "_band_factory" in options:
