@@ -12,7 +12,7 @@ def main():
         band, reference, modes,
         stages=[[3], [3, 4], "all"],  # cumulative, zero-based, then full release
         cell="fixed",
-        calculator_factory=lambda index, atoms, directory: Pair(),
+        calculator=lambda index, atoms, directory: Pair(),
         pre_fmax=0.04, pre_steps=100, fmax=0.003, steps=200,
     )
     records = result.stages

@@ -30,14 +30,25 @@
 
 ### 原子映射和周期分支
 
-NEB 的端点必须有相同原子数、元素顺序和可审计的原子映射。若采用最小镜像插值，则端点差为
+NEB 的两个端点应有相同的原子组成，并在映射后有一致的元素顺序。
+从 0.2.0 开始，`ph.interpolate` 默认使用最小镜像（`mic=True`）。
+记对齐后的端点晶胞均值为 \(\bar h=(h_0+h_1)/2\)，映射并平移后的分数坐标差为
+\(d_a=s_a^{(1)}-s_a^{(0)}\)。选择使笛卡尔位移最短的周期镜像
 
 \[
- \Delta s_a = s_a^{(1)}-s_a^{(0)}-n_a,
- \qquad n_{a\alpha}=\operatorname{round}(s_{a\alpha}^{(1)}-s_{a\alpha}^{(0)})
+ n_a\in\underset{n\in\mathbb Z^3,\; n_\alpha=0\ \mathrm{if}\ \neg\mathrm{pbc}_\alpha}
+                 {\operatorname{argmin}}\ \|(d_a-n)\bar h\|_2,\qquad
+ \Delta s_a=d_a-n_a .
 \]
 
-仅对周期方向执行上述分支选择。映射错误会产生看似收敛但化学意义错误的路径，因此不能仅由能量结果反推 mapping 正确。
+正交晶胞的周期分量可以逐项取整，恰好半胞时沿用 `numpy.rint` 的偶数取整规则。
+对于非正交晶胞，逐项取整可能遗漏更短的位移。实现先用 ASE 补齐周期子空间的正交补，
+在三维全周期时先约化晶格基，再用 [ASE 的 find_mic](https://docs.ase-lib.org/_modules/ase/geometry/geometry.html)
+选择镜像。只有距离严格缩短超过 \(10^{-12}\) Å 时才替换原分支。
+原子匹配、位移报告和插值使用相同的距离定义。
+指定跨越一个或多个晶胞的运动时，应给出展开的端点并设置 `mic=False`。
+映射错误会产生看似收敛但化学意义错误的路径，因此不能仅由能量结果反推 mapping 正确。
+
 当前 API 默认使用 identity mapping，也可以传入最终端点的显式 permutation，或
 使用 `mapping="auto"` 按元素分组后最小化周期几何距离。`validate_atom_mapping()`
 返回每对原子的分数位移、平均 cell 度量下的笛卡尔距离和最大位移，供用户写入

@@ -111,7 +111,10 @@ def test_band_with_selected_modes(axes, rank):
 def test_aliases_and_cli_demo(monkeypatch, capsys):
     assert invoke(monkeypatch, "demo") == 0
     assert "1.120" in capsys.readouterr().out
-    assert ph.__version__ == "0.1.0"
+    with pytest.raises(SystemExit) as version:
+        invoke(monkeypatch, "--version")
+    assert version.value.code == 0
+    assert capsys.readouterr().out.strip() == ph.__version__
     ref, _, band = example_inputs()
     trial = ph.interpolate(band[0], band[-1], 5, mode=ph.Mode([[0, 1, 0], [0, -1, 0]]), amplitude=.1)
     assert trial[2].positions[0, 1] > ref.positions[0, 1]

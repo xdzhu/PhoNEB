@@ -25,6 +25,12 @@ boundary and interpolate a separate band. `cell="variable"` is an alias for
 | Fixed ab | 1 | Common a and b, constant in-plane component of c |
 | Fixed ab, `allow_tilt=True` | 3 | Common a and b, arbitrary changes of c |
 
+`interpolate` chooses the nearest periodic image by default. This controls
+the endpoint displacement independently of the mechanical boundary.
+Pass `mic=False` for a deliberate longer hop with unwrapped endpoints.
+For example, fractional coordinates 0.95 and 0.05 in a cubic cell give
+a displacement of +0.10 by default or −0.90 with `mic=False`.
+
 The coordinate count refers to the deformation gradient. Nine entries include
 rigid rotations. A slab uses a local orthonormal frame with its third axis
 parallel to **c**. Two stretches and a symmetric shear change the in-plane
@@ -74,7 +80,7 @@ result = ph.release(
     images, reference, gamma,
     stages=[[3], [3, 4], "all"],
     cell="fixed", fixed_axes="c",
-    calculator_factory=make_calc, workdir="slab-series",
+    calculator=make_calc, workdir="slab-series",
 )
 for row in result.stages:
     print(row["selected"], row["cell_rank"], row["forward_eV"], row["drop_eV"])

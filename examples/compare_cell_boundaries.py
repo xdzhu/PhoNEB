@@ -1,6 +1,6 @@
 """Change only the mechanical boundary of the same three-stage model.
 
-All numbers are per simulation cell. Run with an installed PhoNEB 0.1.0.
+All numbers are per simulation cell. Run with PhoNEB 0.2.0 or later.
 """
 import numpy as np
 from ase.calculators.calculator import Calculator, all_changes
@@ -42,7 +42,7 @@ def main():
     for cell, axes in [("unfixed", None), ("fixed", "c"), ("fixed", "ab"), ("fixed", None)]:
         result = release(
             images, reference, gamma, stages=[[3], [3, 4], "all"],
-            cell=cell, fixed_axes=axes, calculator_factory=factory,
+            cell=cell, fixed_axes=axes, calculator=factory,
             cell_scale=12., pre_fmax=.04, fmax=.003, steps=200,
         )
         name = cell if axes is None else f"fixed {axes}"

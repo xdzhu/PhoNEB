@@ -5,12 +5,15 @@ This manual is the advanced companion to the short workflow in
 
 Start with [lattice vectors and internal modes](CELL_AND_MODES.md) for
 `PhoNEB`, `interpolate`, `relax` and `release`. Run `phoneb demo` for an
-offline example with three analytic barriers.
+offline example with three analytic barriers. For a calculation with
+explicit SCF inputs, start with the
+[VASP and ABACUS Python scripts](../examples/al_vacancy/README.md).
+Both preview the same Al vacancy hop before you enable execution.
 
 ## 1. Install and inspect
 
 ```bash
-python -m pip install ".[plot,mode]"
+python -m pip install "phoneb[plot,mode]"
 phoneb --version
 phoneb backends --json > backend-capabilities.json
 phoneb optimizers --json > optimizer-capabilities.json
@@ -43,6 +46,14 @@ confirm the adapter with `phoneb doctor --backend abacus` and a single-image
 energy/force/stress preflight before allocating a multi-image job.
 
 ## 2. Configuration and path semantics
+
+In Python, use `ph.interpolate(initial, final, n_images)` and
+`ph.relax(images, cell="fixed", calculator=make_calc, workdir="run")`.
+`make_calc(index, atoms, directory)` returns a fresh ASE calculator.
+Use `ph.release` for a series of mode selections. Python and JSON both use
+`mic=True` for interpolation. Other settings can differ. See the
+[parameter comparison](UPGRADING.md#python-and-json) when moving a run
+between the two interfaces.
 
 Generate a starter configuration and validate it before attaching a
 calculator:
