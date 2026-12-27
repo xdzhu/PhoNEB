@@ -1,4 +1,4 @@
-SYSTEM = Al vacancy
+SYSTEM = Al_vacancy
 PREC = Accurate
 GGA = PE
 ISMEAR = 0

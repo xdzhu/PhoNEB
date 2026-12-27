@@ -22,7 +22,7 @@ def main(argv=None):
     calculator = calculators.vasp(
         source_dir=args.inputs,
         command=args.command,
-        parameters={"pp": "pbe", "encut": 400, "ediff": 1e-7},
+        parameters={"pp": "pbe", "encut": 400.0, "ediff": 1e-7},
     )
     return run(calculator, args.workdir)
 

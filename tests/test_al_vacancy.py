@@ -33,6 +33,7 @@ def test_preview_and_missing_inputs(name, flag, tmp_path, capsys):
 
 def test_vasp_writes_two_steps_without_launching(tmp_path, monkeypatch):
     from ase.calculators.vasp import create_input
+    from phoneb.vasp import collect_vasp_params
 
     import al_vacancy
     import vasp_neb
@@ -61,10 +62,11 @@ def test_vasp_writes_two_steps_without_launching(tmp_path, monkeypatch):
     params = create_input.GenerateVaspInput()
     params.read_incar(str(target / "INCAR"))
     params.read_kpoints(str(target / "KPOINTS"))
-    assert params.float_params["encut"] == 400
-    assert params.exp_params["ediff"] == pytest.approx(1e-7)
-    assert params.int_params["nsw"] == 0
-    assert tuple(params.input_params["kpts"]) == (4, 4, 4)
+    settings = collect_vasp_params(params)
+    assert settings["encut"] == 400
+    assert settings["ediff"] == pytest.approx(1e-7)
+    assert settings["nsw"] == 0
+    assert tuple(settings["kpts"]) == (4, 4, 4)
 
 
 def test_abacus_receives_the_scf_settings(tmp_path, monkeypatch):

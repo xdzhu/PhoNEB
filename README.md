@@ -77,7 +77,7 @@ final = read("POSCAR.final", format="vasp")
 images = ph.interpolate(initial, final, 7)
 calculator = calculators.vasp(
     source_dir="inputs", command="srun -n 8 vasp_std",
-    parameters={"pp": "pbe", "encut": 400, "ediff": 1e-7},
+    parameters={"pp": "pbe", "encut": 400.0, "ediff": 1e-7},
 )
 result = ph.relax(
     images, cell="fixed", calculator=calculator, workdir="run",
