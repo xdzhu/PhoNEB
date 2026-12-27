@@ -87,9 +87,19 @@ Providing a factory replaces attached calculators. In-memory factories
 receive `None` for the directory. Supply a fresh `workdir` for file-based
 calculators. A moving cell requires ASE stress as well as energy and forces.
 
-Use `interpolate(initial, final, 9, mode=mode, amplitude=0.1)` to perturb
-the starting path. Use `selected=[3, 4]` with `reference` and `modes` in
-`PhoNEB` or `relax` to restrict motion during optimization.
+A trial mode bends the starting path. Interpolation checks the straight
+path before applying the perturbation. Check the resulting images against
+your own distance threshold in angstroms before attaching calculators.
+
+```python
+import phoneb as ph
+
+images = ph.interpolate(initial, final, 9, mode=mode, amplitude=0.1)
+ph.validate_path_geometry(images, minimum_distance=min_distance)
+```
+
+Use `selected=[3, 4]` with `reference` and `modes` in `PhoNEB` or `relax`
+to restrict motion during optimization.
 
 ## Run from a configuration file
 

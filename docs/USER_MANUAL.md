@@ -62,6 +62,16 @@ initial trajectory, and writes `phoneb_preflight.json`. It uses the tested
 `log_strain`/automatic-mapping/MIC/translation-alignment defaults and can
 reject a configured minimum-distance or deformation threshold before any
 external executable is launched.
+
+To preserve atom order in JSON, set both `"mapping": "identity"` and
+`"align_translation": false`. With translation alignment enabled, the
+matcher can reassign atoms of the same element. If this changes an
+identity mapping, `prepare` and `run` warn on stderr before any calculation.
+Inspect `images[0].info["vcneb_path_metadata"]["mapping"]` in the initial
+trajectory for the final atom index assigned to each initial atom.
+For Python interpolation, pass `mapping=list(range(len(initial)))` to
+keep the order even when optimizing a common translation.
+
 `validate-config` checks the schema and field types only; it does not open the
 endpoint files. Unknown top-level or calculator keys are rejected, and JSON
 booleans/numbers must not be quoted strings (`false`, not `"false"`; `45.7`,

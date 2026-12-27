@@ -10,7 +10,7 @@ import shutil
 import sys
 
 from .backends import backend_capability_matrix, get_backend_spec
-from .config import RunConfig, prepare, prepare_run
+from .config import RunConfig, prepare, prepare_run as prepare_run
 from .optimizer_registry import optimizer_capability_matrix
 from .version import __version__
 
@@ -143,11 +143,35 @@ def _validate_config(path: str) -> int:
     return 0
 
 
+def _warn_if_remapped(run) -> None:
+    """Translation alignment can reassign identical atoms even for identity input."""
+    if run.config.mapping != "identity":
+        return
+    meta = run.images[0].info.get("vcneb_path_metadata", {})
+    mapping = meta.get("mapping")
+    if mapping is None:
+        print("Warning: cannot verify identity mapping without path metadata.", file=sys.stderr)
+        return
+    changed = [(i, j) for i, j in enumerate(mapping) if i != j]
+    if changed:
+        preview = ", ".join(f"{i}->{j}" for i, j in changed[:5])
+        print(
+            f"Warning: requested identity mapping, but translation alignment reassigned "
+            f"{len(changed)} atoms (initial->final, zero-based: {preview}). "
+            f"Final fractional translation: {meta.get('translation_fractional_final_cell')}. "
+            f"Check {run.config.workdir / 'initial-phoneb.traj'} or set align_translation "
+            "to false to keep the input order.",
+            file=sys.stderr,
+        )
+
+
 def _prepare_config(path: str) -> int:
-    config, report_path = prepare_run(path)
+    config = RunConfig.from_file(path)
+    run = prepare(config)
+    _warn_if_remapped(run)
     print(f"prepared calculator-free path: {config.workdir / 'initial-phoneb.traj'}")
     print(f"cell={config.cell}, fixed_axes={config.fixed_axes}")
-    print(f"wrote preflight report: {report_path}")
+    print(f"wrote preflight report: {run.report_path}")
     return 0
 
 
@@ -158,7 +182,9 @@ def _run_config(path: str, *, full_summary: bool = False, strict: bool = False) 
     config.validate_execution()
     from .material_runner import execute_config
 
-    summary = execute_config(prepare(config), source=Path(path).resolve(), full_summary=full_summary)
+    run = prepare(config)
+    _warn_if_remapped(run)
+    summary = execute_config(run, source=Path(path).resolve(), full_summary=full_summary)
     return 3 if strict and not summary["converged"] else 0
 
 

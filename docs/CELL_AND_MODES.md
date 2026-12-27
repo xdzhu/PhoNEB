@@ -35,8 +35,10 @@ the corresponding atoms and mode vectors in one frame first.
 
 With **ab** fixed, **c** can change along the plane normal. An initially
 tilted vector retains its in-plane component unless tilt is enabled.
-Use `interpolate(initial, final, 9, align_cells=False)` for registered partial
-cells. JSON uses linear interpolation without rotation in this case.
+For registered endpoints with fixed axes, use
+`interpolate(initial, final, 9, align_cells=False, cell_interpolation="linear")`.
+A rotation can change the fixed vectors, especially when **c** tilts.
+JSON uses linear interpolation without rotation for fixed axes.
 PhoNEB checks every supplied image, including restart images, before
 optimization. The ASE `pbc` flags control periodicity separately.
 
