@@ -108,18 +108,29 @@ def _prepare_optimizer(options):
     options["optimizer_kwargs"] = kwargs
 
 
+def _calculator_factory(calculator, calculator_factory):
+    """Accept the original keyword without ever sharing a calculator instance."""
+    if calculator is not None and calculator_factory is not None:
+        raise TypeError("pass either calculator or calculator_factory, not both")
+    factory = calculator if calculator is not None else calculator_factory
+    if factory is not None and not callable(factory):
+        raise TypeError("calculator must be a factory(index, atoms, directory)")
+    return factory
+
+
 def relax(images, *, cell, fixed_axes=None, allow_tilt=False, pressure_gpa=0.,
-          calculator_factory=None, workdir=None, climb=None, climb_after=None,
+          calculator=None, calculator_factory=None, workdir=None, climb=None, climb_after=None,
           reference=None, modes=None, selected=None, complete_endpoint=False,
           degeneracy_cm1=0.1, fmax=0.10, steps=300, **kwargs):
     """Optimize a band with attached calculators or a factory(index, atoms, directory).
 
-    As in 0.1, passing a factory explicitly replaces the images' calculators.
-    Omit it to keep the calculators already attached to the images.
+    Pass calculator (original spelling: calculator_factory) to replace the
+    images' calculators. Omit both to use already attached calculators.
 
     Supply a positive finite maxstep directly or in optimizer_kwargs.
     If omitted, the selected optimizer keeps its own default.
     """
+    factory = _calculator_factory(calculator, calculator_factory)
     climb = resolve_climb(climb, climb_after)
     run = PreparedRun.from_images(
         images, cell=cell, fixed_axes=fixed_axes, allow_tilt=allow_tilt, pressure_gpa=pressure_gpa,
@@ -137,8 +148,8 @@ def relax(images, *, cell, fixed_axes=None, allow_tilt=False, pressure_gpa=0.,
     if folder is not None:
         check_fresh_run(folder)
         folder.mkdir(parents=True, exist_ok=True)
-    if calculator_factory is not None:
-        attach(images, calculator_factory, folder)
+    if factory is not None:
+        attach(images, factory, folder)
     opts.setdefault("logfile", folder / "phoneb.opt.log" if folder else None)
     opts.setdefault("trajectory", folder / "phoneb.traj" if folder else None)
     result, _, _ = _solve(
@@ -150,19 +161,23 @@ def relax(images, *, cell, fixed_axes=None, allow_tilt=False, pressure_gpa=0.,
     return result
 
 
-def release(images, reference, modes, stages, *, cell, calculator_factory, fixed_axes=None,
-            allow_tilt=False, complete_endpoint=False, workdir=None, pressure_gpa=0.,
+def release(images, reference, modes, stages, *, cell, calculator=None, calculator_factory=None,
+            fixed_axes=None, allow_tilt=False, complete_endpoint=False, workdir=None, pressure_gpa=0.,
             k=0.2, cell_scale=None, fmax=0.03, steps=150, pre_fmax=0.10, pre_steps=50,
             maxstep=0.05, image_executor=None, degeneracy_cm1=0.1):
     """Optimize cumulative Gamma selections. Final "all" releases only internal modes.
 
-    Each stage runs ordinary then climbing-image NEB. The factory receives
-    (image_index, atoms, directory), where directory is None for in-memory runs.
+    Each stage runs ordinary then climbing-image NEB. Pass calculator or
+    calculator_factory, a factory(image_index, atoms, directory) that creates
+    a fresh calculator per image. The directory is None for in-memory runs.
     """
+    factory = _calculator_factory(calculator, calculator_factory)
+    if factory is None:
+        raise TypeError("release requires a calculator factory")
     if workdir is not None:
         check_fresh_run(Path(workdir))
     rows, bands = _release(
-        images, reference, modes, stages, cell=cell, calculator_factory=calculator_factory,
+        images, reference, modes, stages, cell=cell, calculator_factory=factory,
         fixed_axes=fixed_axes, allow_tilt=allow_tilt, complete_endpoint=complete_endpoint,
         workdir=workdir, pressure_gpa=pressure_gpa, k=k, cell_scale=cell_scale,
         fmax=fmax, steps=steps, pre_fmax=pre_fmax, pre_steps=pre_steps,
