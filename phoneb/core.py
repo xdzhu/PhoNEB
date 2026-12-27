@@ -24,6 +24,8 @@ from ase.optimize.bfgslinesearch import BFGSLineSearch
 from ase.parallel import world
 from ase.units import GPa
 
+from . import _diagnostics
+
 # Keep the original phoneb.core import paths for scripts and serialized jobs.
 from ._geometry import (
     _candidate_checks, _extended_coordinates, _set_geometry, _validate_cell_matrix,
@@ -734,16 +736,13 @@ class VCNEB:
             self._last_evaluations = None
         enthalpies = np.zeros(self.n_images)
         true_forces = []
-        image_x = []
         image_x_active = []
         active_mask = self._active_x_mask()
         for image_index in range(self.n_images):
             h_i, f_i = self._enthalpy_and_force(image_index)
             enthalpies[image_index] = h_i
             true_forces.append(self._force_to_x(f_i))
-            x_i = self._image_x(image_index)
-            image_x.append(x_i)
-            image_x_active.append(x_i * active_mask)
+            image_x_active.append(self._image_x(image_index) * active_mask)
 
         self._last_enthalpies = enthalpies.copy()
         self._last_true_forces_x = np.asarray(true_forces, dtype=float)
@@ -778,7 +777,7 @@ class VCNEB:
 
         self._last_forces_x = force_x.copy()
         if self.log is not None:
-            max_force = 0.0 if force_x.size == 0 else float(np.linalg.norm(force_x.reshape(-1, 3), axis=1).max())
+            max_force = _diagnostics.max_vector_norm(force_x) if force_x.size else 0.0
             self.log(f"max_force={max_force:.6g} enthalpies=" + " ".join(f"{e:.8f}" for e in enthalpies))
         return force_x
 
@@ -802,8 +801,7 @@ class VCNEB:
     def gradient_norm(self, gradient: Array) -> float:
         if gradient.size == 0:
             return 0.0
-        forces = (-gradient).reshape(-1, 3)
-        return float(np.linalg.norm(forces, axis=1).max())
+        return _diagnostics.max_vector_norm(-gradient)
 
     @property
     def enthalpies(self) -> Array:
@@ -833,6 +831,16 @@ class VCNEB:
                 peaks.append(image_index)
         return peaks
 
+    def _barrier_indices(self):
+        energies = self._last_enthalpies
+        peaks = self._interior_peak_indices(energies)
+        threshold = max(energies[0], energies[-1]) + 1e-8
+        return peaks, [i for i in peaks if energies[i] > threshold]
+
+    def _residual(self, image_index):
+        start = (image_index - 1) * self.image_ndofs
+        return self._last_forces_x[start:start + self.image_ndofs]
+
     def saddle_diagnostics(self) -> dict:
         """Summarize the current highest-image/saddle quality.
 
@@ -848,29 +856,7 @@ class VCNEB:
         """
 
         if self.n_images <= 2:
-            return {
-                "image_index": None,
-                "is_climbing": False,
-                "is_local_peak": False,
-                "has_interior_barrier": False,
-                "interior_peak_indices": [],
-                "interior_barrier_indices": [],
-                "ci_warning": "At least three images are required for an interior saddle candidate",
-                "relative_enthalpy_eV": None,
-                "residual_generalized_force_eV_per_A": 0.0,
-                "tangential_force_eV_per_A": 0.0,
-                "perpendicular_force_eV_per_A": 0.0,
-                "true_tangential_force_eV_per_A": 0.0,
-                "true_perpendicular_force_eV_per_A": 0.0,
-                "true_generalized_force_max_vector_eV_per_A": 0.0,
-                "allowed_true_tangential_force_eV_per_A": 0.0,
-                "allowed_true_perpendicular_force_eV_per_A": 0.0,
-                "allowed_true_generalized_force_norm_eV_per_A": 0.0,
-                "allowed_true_generalized_force_max_vector_eV_per_A": 0.0,
-                "constraint_reaction_force_norm_eV_per_A": 0.0,
-                "constraint_reaction_force_max_vector_eV_per_A": 0.0,
-                "tangent_curvature_eV_per_A2": None,
-            }
+            return _diagnostics.no_saddle()
 
         self._compute_forces()
         assert self._last_enthalpies is not None
@@ -878,72 +864,78 @@ class VCNEB:
         assert self._last_true_forces_x is not None
         image_index = self.highest_image_index()
         assert image_index is not None
-        interior_peak_indices = self._interior_peak_indices(self._last_enthalpies)
-        interior_barrier_indices = [
-            index
-            for index in interior_peak_indices
-            if self._last_enthalpies[index]
-            > max(self._last_enthalpies[0], self._last_enthalpies[-1]) + 1e-8
-        ]
-        active_mask = self._active_x_mask()
-        image_x = [self._image_x(index) for index in range(self.n_images)]
-        image_x_active = [x * active_mask for x in image_x]
-        tangent = self._tangent(image_index, self._last_enthalpies, image_x_active)
-        offset = (image_index - 1) * self.image_ndofs
-        residual = self._last_forces_x[offset : offset + self.image_ndofs]
-        tangential = float(np.dot(residual, tangent))
-        perpendicular = residual - tangential * tangent
-        residual_norm = float(np.linalg.norm(residual.reshape(-1, 3), axis=1).max())
-        perpendicular_norm = float(np.linalg.norm(perpendicular))
-        physical_force = self._last_true_forces_x[image_index] * active_mask
-        physical_tangential = float(np.dot(physical_force, tangent))
-        physical_perpendicular = physical_force - physical_tangential * tangent
-        allowed_force = self._project_constraint_force(physical_force) * active_mask
-        allowed_tangential = float(np.dot(allowed_force, tangent))
-        allowed_perpendicular = allowed_force - allowed_tangential * tangent
-        constraint_reaction = physical_force - allowed_force
-
-        d_minus = float(np.linalg.norm(image_x_active[image_index] - image_x_active[image_index - 1]))
-        d_plus = float(np.linalg.norm(image_x_active[image_index + 1] - image_x_active[image_index]))
-        curvature = None
-        if d_minus > 1e-14 and d_plus > 1e-14:
-            slope_plus = (self._last_enthalpies[image_index + 1] - self._last_enthalpies[image_index]) / d_plus
-            slope_minus = (self._last_enthalpies[image_index] - self._last_enthalpies[image_index - 1]) / d_minus
-            curvature = float(2.0 * (slope_plus - slope_minus) / (d_plus + d_minus))
-
+        peaks, barriers = self._barrier_indices()
+        mask = self._active_x_mask()
+        positions = [self._image_x(i) * mask for i in range(self.n_images)]
+        tangent = self._tangent(image_index, self._last_enthalpies, positions)
+        physical = self._last_true_forces_x[image_index] * mask
+        allowed = self._project_constraint_force(physical) * mask
         return {
             "image_index": image_index,
             "is_climbing": bool(self.climb),
-            "is_local_peak": bool(image_index in interior_peak_indices),
-            "has_interior_barrier": bool(interior_barrier_indices),
-            "interior_peak_indices": interior_peak_indices,
-            "interior_barrier_indices": interior_barrier_indices,
+            "is_local_peak": bool(image_index in peaks),
+            "has_interior_barrier": bool(barriers),
+            "interior_peak_indices": peaks,
+            "interior_barrier_indices": barriers,
             "ci_warning": (
                 None
-                if interior_barrier_indices
+                if barriers
                 else "No interior energy peak rises above both endpoints; CI is not a validated transition-state search"
             ),
             "relative_enthalpy_eV": float(self._last_enthalpies[image_index] - self._last_enthalpies[0]),
-            "residual_generalized_force_eV_per_A": residual_norm,
-            "tangential_force_eV_per_A": tangential,
-            "perpendicular_force_eV_per_A": perpendicular_norm,
-            "true_tangential_force_eV_per_A": physical_tangential,
-            "true_perpendicular_force_eV_per_A": float(np.linalg.norm(physical_perpendicular)),
-            "true_generalized_force_max_vector_eV_per_A": float(
-                np.linalg.norm(physical_force.reshape(-1, 3), axis=1).max()
-            ),
-            "allowed_true_tangential_force_eV_per_A": allowed_tangential,
-            "allowed_true_perpendicular_force_eV_per_A": float(np.linalg.norm(allowed_perpendicular)),
-            "allowed_true_generalized_force_norm_eV_per_A": float(np.linalg.norm(allowed_force)),
-            "allowed_true_generalized_force_max_vector_eV_per_A": float(
-                np.linalg.norm(allowed_force.reshape(-1, 3), axis=1).max()
-            ),
-            "constraint_reaction_force_norm_eV_per_A": float(np.linalg.norm(constraint_reaction)),
-            "constraint_reaction_force_max_vector_eV_per_A": float(
-                np.linalg.norm(constraint_reaction.reshape(-1, 3), axis=1).max()
-            ),
-            "tangent_curvature_eV_per_A2": curvature,
+            **_diagnostics.saddle_forces(self._residual(image_index), physical, allowed, tangent),
+            "tangent_curvature_eV_per_A2": _diagnostics.curvature(positions, self._last_enthalpies, image_index),
         }
+
+    def _physical_forces(self, i):
+        """Collect atomic forces and stress in the same order on every rank."""
+        _, state = self._enthalpy_and_force(i)
+        forces = np.zeros((self.n_atoms, 3), dtype=float)
+        stress = np.zeros((3, 3), dtype=float)
+        available = self._requires_stress
+        if self.image_executor is not None:
+            assert self._last_evaluations is not None
+            evaluation = self._last_evaluations[i]
+            forces = np.asarray(evaluation.forces, dtype=float)
+            stress = np.asarray(evaluation.stress, dtype=float)
+            available = evaluation.stress_available
+        elif self._own_image(i):
+            forces = np.asarray(self.images[i].get_forces(), dtype=float)
+            if available:
+                stress = np.asarray(self.images[i].get_stress(voigt=False), dtype=float)
+        # Always reduce both arrays, including zeros on non-owning ranks.
+        forces, stress = _sum_array(forces), _sum_array(stress)
+        return state, forces, stress if available else None
+
+    def _image_record(self, i, physical, mask, positions, climbing_image):
+        state, atom_forces, stress = physical
+        generalized = self._force_to_x(state)
+        active = generalized * mask
+        allowed = self._project_constraint_force(active) * mask
+        image = self.images[i]
+        interior = 0 < i < self.n_images - 1
+        record = {
+            "image_index": i,
+            "interior": interior,
+            "enthalpy_eV": float(self._last_enthalpies[i]),
+            "relative_enthalpy_eV": float(self._last_enthalpies[i] - self._last_enthalpies[0]),
+            "volume_A3": float(image.get_volume()),
+            "cell_lengths_A": image.cell.lengths().tolist(),
+            "cell_angles_deg": image.cell.angles().tolist(),
+            **_diagnostics.image_forces(
+                atom_forces, stress, state.deform, generalized, allowed, active - allowed,
+                has_modes=self.mode_basis is not None,
+            ),
+        }
+        if interior:
+            tangent = self._tangent(i, self._last_enthalpies, positions)
+            record.update(_diagnostics.interior_forces(
+                i, positions, tangent, allowed, self._residual(i), self.k[i - 1],
+                climbing=bool(self.climb and i == climbing_image),
+            ))
+        else:
+            record.update(_diagnostics.endpoint_forces())
+        return record
 
     def path_diagnostics(self) -> dict:
         """Return per-image physical and NEB force diagnostics.
@@ -963,125 +955,15 @@ class VCNEB:
         self._compute_forces()
         assert self._last_enthalpies is not None
         assert self._last_forces_x is not None
-        active_mask = self._active_x_mask()
-        image_x = [self._image_x(index) for index in range(self.n_images)]
-        image_x_active = [x * active_mask for x in image_x]
-        physical: list[tuple[VCNEBState, Array, Array, bool]] = []
-        for image_index in range(self.n_images):
-            _, force_state = self._enthalpy_and_force(image_index)
-            atom_forces = np.zeros((self.n_atoms, 3), dtype=float)
-            stress = np.zeros((3, 3), dtype=float)
-            stress_available = self._requires_stress
-            if self.image_executor is not None:
-                assert self._last_evaluations is not None
-                evaluation = self._last_evaluations[image_index]
-                atom_forces = np.asarray(evaluation.forces, dtype=float)
-                stress = np.asarray(evaluation.stress, dtype=float)
-                stress_available = evaluation.stress_available
-            elif self._own_image(image_index):
-                atoms = self.images[image_index]
-                atom_forces = np.asarray(atoms.get_forces(), dtype=float)
-                if self._requires_stress:
-                    stress = np.asarray(atoms.get_stress(voigt=False), dtype=float)
-            physical.append((force_state, _sum_array(atom_forces), _sum_array(stress), stress_available))
-
+        mask = self._active_x_mask()
+        positions = [self._image_x(i) * mask for i in range(self.n_images)]
+        physical = [self._physical_forces(i) for i in range(self.n_images)]
         climbing_image = self.highest_image_index()
-        interior_peak_indices = self._interior_peak_indices(self._last_enthalpies)
-        interior_barrier_indices = [
-            index
-            for index in interior_peak_indices
-            if self._last_enthalpies[index]
-            > max(self._last_enthalpies[0], self._last_enthalpies[-1]) + 1e-8
+        peaks, barriers = self._barrier_indices()
+        image_records = [
+            self._image_record(i, forces, mask, positions, climbing_image)
+            for i, forces in enumerate(physical)
         ]
-        image_records = []
-        for image_index, (force_state, atom_forces, stress, stress_available) in enumerate(physical):
-            true_force_x = self._force_to_x(force_state)
-            true_force_norm = float(np.linalg.norm(true_force_x.reshape(-1, 3), axis=1).max())
-            cell_force_x = true_force_x[3 * self.n_atoms :]
-            active_true_force_x = true_force_x * active_mask
-            constrained_true_force_x = self._project_constraint_force(active_true_force_x) * active_mask
-            released_force_x = active_true_force_x - constrained_true_force_x
-            record = {
-                "image_index": image_index,
-                "interior": 0 < image_index < self.n_images - 1,
-                "enthalpy_eV": float(self._last_enthalpies[image_index]),
-                "relative_enthalpy_eV": float(self._last_enthalpies[image_index] - self._last_enthalpies[0]),
-                "volume_A3": float(self.images[image_index].get_volume()),
-                "cell_lengths_A": [float(value) for value in self.images[image_index].cell.lengths()],
-                "cell_angles_deg": [float(value) for value in self.images[image_index].cell.angles()],
-                "max_atom_force_eV_per_A": float(np.linalg.norm(atom_forces, axis=1).max()),
-                "stress_available": bool(stress_available),
-                "max_stress_eV_per_A3": float(np.max(np.abs(stress))) if stress_available else None,
-                "stress_eV_per_A3": stress.tolist() if stress_available else None,
-                "cell_force_eV": force_state.deform.tolist(),
-                "max_cell_force_eV": float(np.max(np.abs(force_state.deform))),
-                "max_true_generalized_force_eV_per_A": true_force_norm,
-                "cell_generalized_force_norm_eV_per_A": float(np.linalg.norm(cell_force_x)),
-                "allowed_true_generalized_force_norm_eV_per_A": float(np.linalg.norm(constrained_true_force_x)),
-                "allowed_true_generalized_force_max_vector_eV_per_A": float(
-                    np.linalg.norm(constrained_true_force_x.reshape(-1, 3), axis=1).max()
-                ),
-                "constraint_reaction_force_norm_eV_per_A": float(np.linalg.norm(released_force_x)),
-                "constraint_reaction_force_max_vector_eV_per_A": float(
-                    np.linalg.norm(released_force_x.reshape(-1, 3), axis=1).max()
-                ),
-            }
-            if self.mode_basis is not None:
-                record.update({
-                    "raw_force_orthogonal_to_mode_subspace_norm_eV_per_A": float(
-                        np.linalg.norm(released_force_x)
-                    ),
-                    "raw_force_orthogonal_to_mode_subspace_max_vector_eV_per_A": float(
-                        np.linalg.norm(released_force_x.reshape(-1, 3), axis=1).max()
-                    ),
-                })
-            if 0 < image_index < self.n_images - 1:
-                tangent = self._tangent(image_index, self._last_enthalpies, image_x_active)
-                constrained_true = constrained_true_force_x
-                true_parallel = float(np.dot(constrained_true, tangent))
-                true_perpendicular = constrained_true - true_parallel * tangent
-                d_plus = float(np.linalg.norm(image_x_active[image_index + 1] - image_x_active[image_index]))
-                d_minus = float(np.linalg.norm(image_x_active[image_index] - image_x_active[image_index - 1]))
-                spring = self.k[image_index - 1] * (d_plus - d_minus) * tangent
-                offset = (image_index - 1) * self.image_ndofs
-                residual = self._last_forces_x[offset : offset + self.image_ndofs]
-                record.update(
-                    {
-                        "is_climbing_image": bool(self.climb and image_index == climbing_image),
-                        "spacing_minus_A": d_minus,
-                        "spacing_plus_A": d_plus,
-                        "true_tangential_force_eV_per_A": true_parallel,
-                        "true_perpendicular_force_eV_per_A": float(np.linalg.norm(true_perpendicular)),
-                        "true_perpendicular_force_max_vector_eV_per_A": float(
-                            np.linalg.norm(true_perpendicular.reshape(-1, 3), axis=1).max()
-                        ),
-                        "spring_force_eV_per_A": float(np.linalg.norm(spring)),
-                        "spring_force_max_vector_eV_per_A": float(
-                            np.linalg.norm(spring.reshape(-1, 3), axis=1).max()
-                        ),
-                        "neb_residual_generalized_force_eV_per_A": float(
-                            np.linalg.norm(residual.reshape(-1, 3), axis=1).max()
-                        ),
-                        "neb_residual_force_euclidean_eV_per_A": float(np.linalg.norm(residual)),
-                    }
-                )
-            else:
-                record.update(
-                    {
-                        "is_climbing_image": False,
-                        "spacing_minus_A": None,
-                        "spacing_plus_A": None,
-                        "true_tangential_force_eV_per_A": None,
-                        "true_perpendicular_force_eV_per_A": None,
-                        "true_perpendicular_force_max_vector_eV_per_A": None,
-                        "spring_force_eV_per_A": None,
-                        "spring_force_max_vector_eV_per_A": None,
-                        "neb_residual_generalized_force_eV_per_A": None,
-                        "neb_residual_force_euclidean_eV_per_A": None,
-                    }
-                )
-            image_records.append(record)
-
         geometry = path_geometry_diagnostics(self.images, cell_scale=self.cell_scale)
         return {
             "n_images": self.n_images,
@@ -1092,12 +974,12 @@ class VCNEB:
             "cell_scale_A": self.cell_scale,
             "geometry": geometry,
             "highest_image_index": climbing_image,
-            "interior_peak_indices": interior_peak_indices,
-            "interior_barrier_indices": interior_barrier_indices,
-            "has_interior_barrier": bool(interior_barrier_indices),
+            "interior_peak_indices": peaks,
+            "interior_barrier_indices": barriers,
+            "has_interior_barrier": bool(barriers),
             "ci_warning": (
                 None
-                if interior_barrier_indices
+                if barriers
                 else "No interior energy peak rises above both endpoints; inspect the path before interpreting CI output"
             ),
             "images": image_records,
