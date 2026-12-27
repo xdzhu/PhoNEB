@@ -79,3 +79,20 @@ def test_auto_assignment_uses_the_same_short_images():
     images = ph.interpolate(a, b, 3, mapping="auto", align_cells=False)
     assert images[0].info["vcneb_path_metadata"]["mapping"] == [0, 1]
     np.testing.assert_allclose(displacement(images)[-1], [-.51, .48, 0], atol=1e-12)
+
+
+def test_mapping_on_oblique_layer_without_a_third_vector():
+    cell = np.array([[4., 0., 0.], [3., 3., 0.], [0., 0., 0.]])
+    a = Atoms("H", positions=[[0., 0., 0.]], cell=cell, pbc=[True, True, False])
+    b = a.copy()
+    b.positions[0] = [.49, .48, 0.] @ cell
+
+    assert ph.infer_atom_mapping(a, b, mic=True) == [0]
+    record = ph.validate_atom_mapping(a, b, mic=True)["records"][0]
+    # Subtracting a gives (-0.60, 1.44, 0) in Cartesian coordinates.
+    np.testing.assert_allclose(record["fractional_delta"], [-.51, .48, 0.])
+    assert record["distance_A"] == pytest.approx(1.56)
+    raw = ph.validate_atom_mapping(a, b, mic=False)["records"][0]
+    np.testing.assert_allclose(raw["fractional_delta"], [.49, .48, 0.])
+    with pytest.raises(ValueError, match="positive determinant"):
+        ph.interpolate(a, b, 3)

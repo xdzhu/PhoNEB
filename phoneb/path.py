@@ -68,15 +68,14 @@ def _fractional_delta(a, b, cell, pbc, mic):
 
     # A tilted nonperiodic vector must not bias the periodic search. For
     # acute 3D cells reduce first so ASE's short-vector shortcut is safe.
-    search_cell = Cell(cell).uncomplete(pbc).complete()
-    if np.all(pbc):
-        search_cell, _ = minkowski_reduce(search_cell)
+    basis = Cell(cell).uncomplete(pbc).complete()
+    search_cell = minkowski_reduce(basis)[0] if np.all(pbc) else basis
     vectors = delta @ cell
     nearest, lengths = find_mic(vectors, search_cell, pbc=pbc)
     shorter = lengths < np.linalg.norm(vectors, axis=1) - 1e-12
     if np.any(shorter):
-        # Apply only integer shifts in the original basis, retaining precision.
-        shifts = np.linalg.solve(cell.T, (vectors[shorter] - nearest[shorter]).T).T
+        # The original cell may lack a nonperiodic vector on a 2D layer.
+        shifts = np.linalg.solve(basis.T, (vectors[shorter] - nearest[shorter]).T).T
         delta[shorter] -= np.rint(shifts) * pbc
     return delta
 
