@@ -85,6 +85,7 @@ def test_abacus_receives_the_scf_settings(tmp_path, monkeypatch):
     assert (calc.calculation, calc.basis_type, calc.ecutwfc) == ("scf", "pw", 80)
     assert (calc.cal_force, calc.cal_stress, calc.out_stru) == (1, 1, 1)
     assert Path(calc.pseudo_dir) / calc.pp["Al"] == pseudo
+    assert calc.basis == {}
     assert calc.kpts == (4, 4, 4)
 
 

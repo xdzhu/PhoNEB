@@ -61,10 +61,11 @@ change any source input during a run.
 ### ABACUS
 
 You need an ABACUS executable, a PBE Al UPF pseudopotential and an ASE
-build with the [ABACUS calculator and I/O adapter](https://abacus.deepmodeling.com/en/v3.6.1/advanced/interface/ase.html).
-A standard ASE installation may lack these modules. The adapter must support
+build with the ABACUS calculator and I/O adapter. See the
+[ase-abacus version used to check input writing](https://github.com/ieiue/ase-abacus/tree/10de35e96dc0ba79425a9645fb394653e8fa17c2).
+Standard ASE wheels may lack these modules. The adapter must support
 `AbacusProfile(command)` with a command string and the `Abacus` calculator's
-`pp`, `pseudo_dir` and `kpts` options. Check the same Python environment
+`pp`, `pseudo_dir`, `basis` and `kpts` options. Check the Python environment
 that will run the band.
 
 ```bash
@@ -76,9 +77,10 @@ python abacus_neb.py --execute --pseudo /path/to/Al.upf \
 
 [abacus_neb.py](abacus_neb.py) specifies a plane-wave PBE calculation with
 an 80 Ry cutoff, Gaussian smearing of 0.01 Ry, a 4 × 4 × 4 mesh and
-`scf_thr=1e-8`. No orbital file is needed for this basis. PhoNEB requests
-forces, stress and a structure from each static calculation. The adapter
-uses the absolute pseudopotential directory in every image folder.
+`scf_thr=1e-8`. The explicit empty `basis={}` prevents the adapter from
+looking up localized orbitals or `ABACUS_ORBITAL_PATH` for plane waves.
+Each calculator receives the absolute pseudopotential directory. PhoNEB
+requests forces, stress and a structure from every static calculation.
 
 ## Read the result
 

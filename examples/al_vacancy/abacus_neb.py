@@ -23,6 +23,7 @@ def main(argv=None):
         parameters={
             "calculation": "scf",
             "basis_type": "pw",
+            "basis": {},  # Skip the adapter's default orbital lookup for plane waves.
             "dft_functional": "pbe",
             "ks_solver": "cg",
             "ecutwfc": 80,  # Ry
