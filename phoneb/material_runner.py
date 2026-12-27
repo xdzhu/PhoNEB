@@ -28,7 +28,7 @@ from .core import VCNEB
 from .provenance import endpoint_structure_record, validate_static_endpoint_identity
 from .periodic_path import validate_periodic_path_lift
 from .config import (
-    PreparedRun, _endpoint_boundary, _interpolate, _path_geometry, _same_chain,
+    PreparedRun, RunConfig, _endpoint_boundary, _interpolate, _path_geometry, _same_chain,
     check_fresh_run, resolve_climb,
 )
 from .workflow import Result, _solve, execute_stages
@@ -101,17 +101,17 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "--summary-format", choices=("json", "brief"), default="json",
         help="stdout summary style; full JSON is always saved in the workdir",
     )
-    parser.add_argument("--n-images", type=int, default=7)
-    parser.add_argument("--fmax", type=float, default=0.10)
-    parser.add_argument("--steps", type=int, default=300)
-    parser.add_argument("--k", type=float, default=0.20)
-    parser.add_argument("--pressure-gpa", type=float, default=0.0)
+    parser.add_argument("--n-images", type=int, default=RunConfig.n_images)
+    parser.add_argument("--fmax", type=float, default=RunConfig.fmax_ev_per_angstrom)
+    parser.add_argument("--steps", type=int, default=RunConfig.steps)
+    parser.add_argument("--k", type=float, default=RunConfig.k)
+    parser.add_argument("--pressure-gpa", type=float, default=RunConfig.pressure_gpa)
     cell = parser.add_mutually_exclusive_group()
     cell.add_argument("--cell", choices=("unfixed", "variable", "fixed"))
     cell.add_argument("--cell-mode", choices=("full", "fixed"), help=argparse.SUPPRESS)
     parser.add_argument("--fixed-axes", choices=("c", "ab"))
     parser.add_argument("--allow-tilt", action="store_true")
-    parser.add_argument("--optimizer", default="FIRE")
+    parser.add_argument("--optimizer", default=RunConfig.optimizer)
     parser.add_argument("--cell-scale", type=float, default=None,
                         help="explicit generalized-coordinate cell scale in Angstrom")
     parser.add_argument("--clamped-plane-reference", default=None,
@@ -119,12 +119,12 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--clamped-allow-tilt", choices=("true", "false"), default=None,
                         help="explicitly release row-2 tilts (true) or only its normal length (false)")
     parser.add_argument("--maxstep", type=float, default=None)
-    parser.add_argument("--image-workers", type=int, default=0)
-    parser.add_argument("--image-retries", type=int, default=0)
+    parser.add_argument("--image-workers", type=int, default=RunConfig.image_workers)
+    parser.add_argument("--image-retries", type=int, default=RunConfig.image_retries)
     parser.add_argument(
         "--candidate-step-retries",
         type=int,
-        default=0,
+        default=RunConfig.candidate_step_retries,
         help="FIRE geometry backtracking retries before an electronic evaluation",
     )
     parser.add_argument("--command", default=None)
@@ -152,7 +152,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--require-continuous-periodic-lift", action="store_true",
                         help="reject supplied wrapped-coordinate jumps under an explicit short-adjacent-step convention; never modify the path")
     parser.add_argument("--cell-interpolation", choices=("linear", "log_strain"))
-    parser.add_argument("--mapping", choices=("identity", "auto"), default="auto")
+    parser.add_argument("--mapping", choices=("identity", "auto"), default=RunConfig.mapping)
     parser.add_argument(
         "--no-align-cells",
         action="store_true",

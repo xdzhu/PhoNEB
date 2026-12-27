@@ -38,17 +38,13 @@ def _text(value: object, field_name: str) -> str:
     return value
 
 
-def _integer(value: object, field_name: str, *, nullable: bool = False) -> int | None:
-    if value is None and nullable:
-        return None
+def _integer(value: object, field_name: str) -> int:
     if type(value) is not int:
         raise ValueError(f"config field {field_name!r} must be an integer")
     return value
 
 
-def _number(value: object, field_name: str, *, nullable: bool = False) -> float | None:
-    if value is None and nullable:
-        return None
+def _number(value: object, field_name: str) -> float:
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         raise ValueError(f"config field {field_name!r} must be a number")
     try:
@@ -63,9 +59,29 @@ def _boolean(value: object, field_name: str) -> bool:
     return value
 
 
+def _validate_calculator(calculator):
+    if not isinstance(calculator, dict):
+        raise ValueError("calculator must be a mapping")
+    extra_calculator = set(calculator) - {
+        "kind", "symbol", "parameters", "command", "factory_kwargs"
+    }
+    if extra_calculator:
+        raise ValueError(
+            f"unknown calculator field(s): {', '.join(sorted(extra_calculator))}"
+        )
+    for key in ("kind", "symbol"):
+        if calculator.get(key) is not None:
+            _text(calculator[key], f"calculator.{key}")
+    if calculator.get("command") is not None and not isinstance(calculator["command"], str):
+        raise ValueError("calculator.command must be a string")
+    for key in ("parameters", "factory_kwargs"):
+        if not isinstance(calculator.get(key, {}), dict):
+            raise ValueError(f"calculator.{key} must be a mapping")
+
+
 @dataclass(frozen=True)
 class RunConfig:
-    """Resolved, calculator-independent run configuration."""
+    """Resolved run settings and the defaults shared by the file and CLI readers."""
 
     backend: str
     initial: Path
@@ -111,24 +127,7 @@ class RunConfig:
         object.__setattr__(self, "climb", resolve_climb(
             True if self.release is not None else self.climb, self.climb_after))
         if self.release is not None:
-            spec = self.release
-            required = {"reference", "phonopy_npz", "stages"}
-            if (not isinstance(spec, dict) or not required.issubset(spec)
-                    or set(spec) - required - {"complete_endpoint", "pre_fmax", "pre_steps"}):
-                raise ValueError("release requires reference, phonopy_npz and stages")
-            for name in ("reference", "phonopy_npz"):
-                _text(spec[name], name)
-            if not isinstance(spec["stages"], list) or not spec["stages"] or any(
-                stage != "all" and not isinstance(stage, list) for stage in spec["stages"]
-            ):
-                raise ValueError("provide release.stages as cumulative lists ending optionally in 'all'")
-            _boolean(spec.get("complete_endpoint", False), "complete_endpoint")
-            pre_tol = _number(spec.get("pre_fmax", .1), "pre_fmax")
-            if not math.isfinite(pre_tol) or pre_tol <= 0 or _integer(spec.get("pre_steps", 50), "pre_steps") <= 0:
-                raise ValueError("positive pre_fmax and pre_steps required")
-            if (self.optimizer != "FIRE" or self.climb_after is not None or self.clamped_plane_reference
-                    or self.maximum_cell_step is not None or self.candidate_step_retries):
-                raise ValueError("release uses ordinary + climbing FIRE. Use fixed_axes for partial cells.")
+            self._validate_release()
         if self.n_images < 3:
             raise ValueError("n_images must include two endpoints and one interior image")
         if not math.isfinite(self.fmax_ev_per_angstrom) or self.fmax_ev_per_angstrom <= 0:
@@ -137,11 +136,49 @@ class RunConfig:
             raise ValueError("k must be finite and positive")
         if not math.isfinite(self.pressure_gpa):
             raise ValueError("pressure_gpa must be finite")
+        self._resolve_cell()
+        if self.mapping not in {"identity", "auto"}:
+            raise ValueError("mapping must be 'identity' or 'auto'")
+        if self.steps < 1:
+            raise ValueError("steps must be positive")
+        if any(value < 0 for value in (
+            self.image_workers, self.image_retries, self.candidate_step_retries
+        )):
+            raise ValueError("image worker and retry counts must be non-negative")
+        for name in ("maxstep", "maximum_cell_step", "minimum_endpoint_separation",
+                     "minimum_distance", "maximum_deformation"):
+            value = getattr(self, name)
+            if value is not None and (not math.isfinite(value) or value <= 0):
+                raise ValueError(f"{name} must be finite and positive when provided")
+
+    def _validate_release(self) -> None:
+        spec = self.release
+        required = {"reference", "phonopy_npz", "stages"}
+        if (not isinstance(spec, dict) or not required.issubset(spec)
+                or set(spec) - required - {"complete_endpoint", "pre_fmax", "pre_steps"}):
+            raise ValueError("release requires reference, phonopy_npz and stages")
+        for name in ("reference", "phonopy_npz"):
+            _text(spec[name], name)
+        if not isinstance(spec["stages"], list) or not spec["stages"] or any(
+            stage != "all" and not isinstance(stage, list) for stage in spec["stages"]
+        ):
+            raise ValueError("provide release.stages as cumulative lists ending optionally in 'all'")
+        _boolean(spec.get("complete_endpoint", False), "complete_endpoint")
+        pre_tol = _number(spec.get("pre_fmax", .1), "pre_fmax")
+        if not math.isfinite(pre_tol) or pre_tol <= 0 or _integer(spec.get("pre_steps", 50), "pre_steps") <= 0:
+            raise ValueError("positive pre_fmax and pre_steps required")
+        if (self.optimizer != "FIRE" or self.climb_after is not None or self.clamped_plane_reference
+                or self.maximum_cell_step is not None or self.candidate_step_retries):
+            raise ValueError("release uses ordinary + climbing FIRE. Use fixed_axes for partial cells.")
+
+    def _resolve_cell(self) -> None:
         if self.cell_mode is not None and self.cell is not None:
             raise ValueError("specify cell or legacy cell_mode, not both")
         if self.cell_mode not in (None, "full", "fixed"):
             raise ValueError("legacy cell_mode must be full or fixed")
-        choice = self.cell if self.cell is not None else ("fixed" if self.cell_mode == "fixed" else "unfixed")
+        choice = self.cell
+        if choice is None:
+            choice = "fixed" if self.cell_mode == "fixed" else "unfixed"
         cell = cell_options(choice, self.fixed_axes, self.allow_tilt, self.pressure_gpa)
         object.__setattr__(self, "cell", cell)
         if self.clamped_plane_reference is not None and (self.fixed_axes or cell == "fixed"):
@@ -162,22 +199,6 @@ class RunConfig:
         )
         if not self.align_cells and self.cell_interpolation != "linear":
             raise ValueError("align_cells false requires cell_interpolation linear")
-        if self.mapping not in {"identity", "auto"}:
-            raise ValueError("mapping must be 'identity' or 'auto'")
-        if self.steps < 1:
-            raise ValueError("steps must be positive")
-        if any(value < 0 for value in (
-            self.image_workers, self.image_retries, self.candidate_step_retries
-        )):
-            raise ValueError("image worker and retry counts must be non-negative")
-        for name in ("maxstep", "maximum_cell_step", "minimum_endpoint_separation"):
-            value = getattr(self, name)
-            if value is not None and (not math.isfinite(value) or value <= 0):
-                raise ValueError(f"{name} must be finite and positive when provided")
-        for name in ("minimum_distance", "maximum_deformation"):
-            value = getattr(self, name)
-            if value is not None and (not math.isfinite(value) or value <= 0):
-                raise ValueError(f"{name} must be finite and positive when provided")
 
     @classmethod
     def from_file(cls, path: str | Path) -> "RunConfig":
@@ -190,100 +211,60 @@ class RunConfig:
         unknown = set(data) - set(cls.__dataclass_fields__) - {"schema_version"}
         if unknown:
             raise ValueError(f"unknown config field(s): {', '.join(sorted(unknown))}")
+        # Parse only supplied fields. RunConfig owns defaults, including the
+        # alignment and interpolation choices that depend on fixed_axes.
+        del data["schema_version"]
         base = source.parent
-        path_fields = {}
+
+        def path_value(value, key):
+            return (base / _text(value, key)).resolve()
+
         for key in ("initial", "final", "workdir"):
-            value = _text(data.get(key), key)
-            path_fields[key] = (base / value).resolve()
-        calculator = data.get("calculator", {})
-        if not isinstance(calculator, dict):
-            raise ValueError("calculator must be a mapping")
-        extra_calculator = set(calculator) - {
-            "kind", "symbol", "parameters", "command", "factory_kwargs"
-        }
-        if extra_calculator:
-            raise ValueError(
-                f"unknown calculator field(s): {', '.join(sorted(extra_calculator))}"
-            )
-        for key in ("kind", "symbol"):
-            if calculator.get(key) is not None:
-                _text(calculator[key], f"calculator.{key}")
-        if calculator.get("command") is not None and not isinstance(calculator["command"], str):
-            raise ValueError("calculator.command must be a string")
-        if not isinstance(calculator.get("parameters", {}), dict):
-            raise ValueError("calculator.parameters must be a mapping")
-        if not isinstance(calculator.get("factory_kwargs", {}), dict):
-            raise ValueError("calculator.factory_kwargs must be a mapping")
+            data[key] = path_value(data.get(key), key)
+        _validate_calculator(data.get("calculator", {}))
         release = data.get("release")
         if release is not None:
             if not isinstance(release, dict):
                 raise ValueError("release must be a mapping")
-            for name in ("reference", "phonopy_npz"):
-                release[name] = str((base / _text(release.get(name), name)).resolve())
-        values = {
-            "release": release,
-            "backend": _text(data.get("backend"), "backend"),
-            **path_fields,
-            "n_images": _integer(data.get("n_images", 7), "n_images"),
-            "fmax_ev_per_angstrom": _number(
-                data.get("fmax_ev_per_angstrom", 0.10), "fmax_ev_per_angstrom"
-            ),
-            "k": _number(data.get("k", 0.20), "k"),
-            "pressure_gpa": _number(data.get("pressure_gpa", 0.0), "pressure_gpa"),
-            "cell": _text(data["cell"], "cell") if "cell" in data else None,
-            "fixed_axes": data.get("fixed_axes"),
-            "allow_tilt": _boolean(data.get("allow_tilt", False), "allow_tilt"),
-            "cell_mode": _text(data["cell_mode"], "cell_mode") if "cell_mode" in data else None,
-            "cell_scale_A": _number(data.get("cell_scale_A"), "cell_scale_A", nullable=True),
-            "clamped_plane_reference": (
-                None if data.get("clamped_plane_reference") is None else
-                (base / _text(data["clamped_plane_reference"], "clamped_plane_reference")).resolve()
-            ),
-            "clamped_allow_tilt": (
-                None if data.get("clamped_allow_tilt") is None else
-                _boolean(data["clamped_allow_tilt"], "clamped_allow_tilt")
-            ),
-            "cell_interpolation": _text(
-                data.get("cell_interpolation", "linear" if data.get("fixed_axes") else "log_strain"), "cell_interpolation"
-            ),
-            "mapping": _text(data.get("mapping", "auto"), "mapping"),
-            "mic": _boolean(data.get("mic", True), "mic"),
-            "align_cells": _boolean(data.get("align_cells", not data.get("fixed_axes")), "align_cells"),
-            "align_translation": _boolean(
-                data.get("align_translation", True), "align_translation"
-            ),
-            "minimum_distance": _number(
-                data.get("minimum_distance"), "minimum_distance", nullable=True
-            ),
-            "maximum_deformation": _number(
-                data.get("maximum_deformation"), "maximum_deformation", nullable=True
-            ),
-            "climb": _boolean(data["climb"], "climb") if "climb" in data else (True if release else None),
-            "climb_after": _integer(data.get("climb_after"), "climb_after", nullable=True),
-            "optimizer": _text(data.get("optimizer", "FIRE"), "optimizer"),
-            "steps": _integer(data.get("steps", 300), "steps"),
-            "image_workers": _integer(data.get("image_workers", 0), "image_workers"),
-            "image_retries": _integer(data.get("image_retries", 0), "image_retries"),
-            "candidate_step_retries": _integer(
-                data.get("candidate_step_retries", 0), "candidate_step_retries"
-            ),
-            "maxstep": _number(data.get("maxstep"), "maxstep", nullable=True),
-            "maximum_cell_step": _number(
-                data.get("maximum_cell_step"), "maximum_cell_step", nullable=True
-            ),
-            "minimum_endpoint_separation": _number(
-                data.get("minimum_endpoint_separation"),
-                "minimum_endpoint_separation", nullable=True
-            ),
-            "endpoint_static_summary": (
-                None if data.get("endpoint_static_summary") is None
-                else (base / _text(
-                    data["endpoint_static_summary"], "endpoint_static_summary"
-                )).resolve()
-            ),
-            "calculator": calculator,
-        }
-        return cls(**values)
+            for key in ("reference", "phonopy_npz"):
+                release[key] = str(path_value(release.get(key), key))
+
+        _text(data.get("backend"), "backend")
+
+        def option(key, parse, *, nullable=False):
+            if key in data and not (nullable and data[key] is None):
+                data[key] = parse(data[key], key)
+
+        # Preserve the first reported error for files with several bad fields.
+        option("n_images", _integer)
+        option("fmax_ev_per_angstrom", _number)
+        option("k", _number)
+        option("pressure_gpa", _number)
+        option("cell", _text)
+        option("allow_tilt", _boolean)
+        option("cell_mode", _text)
+        option("cell_scale_A", _number, nullable=True)
+        option("clamped_plane_reference", path_value, nullable=True)
+        option("clamped_allow_tilt", _boolean, nullable=True)
+        option("cell_interpolation", _text)
+        option("mapping", _text)
+        option("mic", _boolean)
+        option("align_cells", _boolean)
+        option("align_translation", _boolean)
+        option("minimum_distance", _number, nullable=True)
+        option("maximum_deformation", _number, nullable=True)
+        option("climb", _boolean)
+        option("climb_after", _integer, nullable=True)
+        option("optimizer", _text)
+        option("steps", _integer)
+        option("image_workers", _integer)
+        option("image_retries", _integer)
+        option("candidate_step_retries", _integer)
+        option("maxstep", _number, nullable=True)
+        option("maximum_cell_step", _number, nullable=True)
+        option("minimum_endpoint_separation", _number, nullable=True)
+        option("endpoint_static_summary", path_value, nullable=True)
+        return cls(**data)
 
     def validate_execution(self) -> None:
         """Only execution requires a runnable calculator specification."""
