@@ -17,3 +17,9 @@ prune submission
 prune outputs
 
 include examples/compare_cell_boundaries.py
+include examples/al_vacancy/README.md
+include examples/al_vacancy/al_vacancy.py
+include examples/al_vacancy/vasp_neb.py
+include examples/al_vacancy/abacus_neb.py
+include examples/al_vacancy/vasp/INCAR
+include examples/al_vacancy/vasp/KPOINTS
