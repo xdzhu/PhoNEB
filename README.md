@@ -39,10 +39,15 @@ result = ph.release(
     calculator_factory=lambda index, atoms, directory: Pair(),
     pre_fmax=0.04, fmax=0.003, steps=200,
 )
-for row in result.stages:
-    label = "all" if row["selected"] is None else row["selected"]
-    print(label, round(row["forward_eV"], 3))
+print(result.summary())
 ```
+
+The summary reads stored results. Use `result.stages` for the numerical
+records. To load a PhoNEB Phonopy export, use
+`ph.GammaModes.from_phonopy_npz("gamma.npz", reference=reference)`.
+The archive must contain `frequencies_thz` and `eigenvectors_mass_weighted`.
+Check that the reference has the same atom order and masses as the phonon
+calculation. The archive alone cannot establish atom identity.
 
 ## Choose the lattice boundary
 
@@ -78,7 +83,9 @@ FIRE(band).run(fmax=0.03)
 
 For a single call, use `result = ph.relax(images, cell="unfixed")` on images
 with calculators attached. Inspect `result.converged` and `result.barrier_eV`.
-A moving cell requires ASE stress as well as energy and forces.
+Providing a factory replaces attached calculators. In-memory factories
+receive `None` for the directory. Supply a fresh `workdir` for file-based
+calculators. A moving cell requires ASE stress as well as energy and forces.
 
 Use `interpolate(initial, final, 9, mode=mode, amplitude=0.1)` to perturb
 the starting path. Use `selected=[3, 4]` with `reference` and `modes` in
