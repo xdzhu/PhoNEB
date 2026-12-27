@@ -7,12 +7,10 @@ calculator that can provide energy, forces, and stress can be used.
 
 from __future__ import annotations
 
+from contextlib import closing
 from dataclasses import dataclass
 import inspect
-import json
-import os
 from pathlib import Path
-import tempfile
 from typing import Callable, Iterable, Iterator, Mapping, Optional, Sequence
 
 import numpy as np
@@ -20,7 +18,7 @@ import numpy as np
 from ase import Atoms
 from ase.calculators.singlepoint import SinglePointCalculator
 from ase.io import write
-from ase.io.trajectory import Trajectory
+from ase.io.trajectory import Trajectory as Trajectory
 from ase.optimize import BFGS, FIRE, LBFGS
 from ase.optimize.bfgslinesearch import BFGSLineSearch
 from ase.parallel import world
@@ -35,6 +33,7 @@ from ._geometry import (
     validate_path_geometry as validate_path_geometry,
 )
 from ._run_io import (
+    RunOutput as _RunOutput, write_step_directory as _write_step_directory,
     apply_chain_state as apply_chain_state, read_chain_trajectory as read_chain_trajectory,
 )
 from .path import (
@@ -42,7 +41,10 @@ from .path import (
     polar_rotation as polar_rotation, remove_global_rotation as remove_global_rotation,
     validate_atom_mapping as validate_atom_mapping,
 )
-from .calculator import calculator_context, classify_calculator_failure, validate_image_calculators
+from .calculator import (
+    calculator_context, classify_calculator_failure as classify_calculator_failure,
+    validate_image_calculators,
+)
 from .executor import ImageEvaluation
 from .optimizer_registry import get_optimizer_spec
 from .step_control import CandidateStepRejected, CheckedFIRE
@@ -51,33 +53,6 @@ from .scaled_fire import ImageScaledFIRE, StagedFIRE
 
 
 Array = np.ndarray
-
-
-def _calculator_diagnostic_paths(images: Sequence[Atoms]) -> list[Path]:
-    """Return existing tails worth reading when an external calculator fails."""
-
-    relative_names = (
-        Path("OUT.ABACUS") / "running_scf.log",
-        Path("running_scf.log"),
-        Path("OUTCAR"),
-        Path("vasp.out"),
-        Path("vasp.err"),
-        Path("stdout"),
-        Path("stderr"),
-    )
-    paths: list[Path] = []
-    seen: set[Path] = set()
-    for image in images:
-        directory = getattr(getattr(image, "calc", None), "directory", None)
-        if directory is None:
-            continue
-        root = Path(directory)
-        for relative in relative_names:
-            path = root / relative
-            if path.is_file() and path not in seen:
-                seen.add(path)
-                paths.append(path)
-    return paths
 
 
 @dataclass
@@ -1144,35 +1119,10 @@ class VCNEB:
         write(str(path), self.images)
 
     def write_step_directory(self, directory: str | Path, step: int) -> None:
-        snapshots = (self.evaluated_snapshot_images()
-                     if self.image_executor is not None and self._last_evaluations is not None else self.images)
-        root = Path(directory)
-        root.mkdir(parents=True, exist_ok=True)
-        chain_path = root / f"chain_step_{step:04d}.traj"
-        chain_fd, chain_tmp = tempfile.mkstemp(prefix=f".{chain_path.name}.", suffix=".tmp", dir=root)
-        os.close(chain_fd)
-        try:
-            write(chain_tmp, snapshots, format="traj")
-            os.replace(chain_tmp, chain_path)
-        finally:
-            try:
-                os.unlink(chain_tmp)
-            except FileNotFoundError:
-                pass
-        step_dir = root / f"step_{step:04d}"
-        step_dir.mkdir(exist_ok=True)
-        for image_index, image in enumerate(snapshots):
-            poscar_path = step_dir / f"POSCAR_{image_index:02d}"
-            fd, temporary = tempfile.mkstemp(prefix=f".{poscar_path.name}.", suffix=".tmp", dir=step_dir)
-            os.close(fd)
-            try:
-                write(temporary, image, format="vasp", direct=True, vasp5=True)
-                os.replace(temporary, poscar_path)
-            finally:
-                try:
-                    os.unlink(temporary)
-                except FileNotFoundError:
-                    pass
+        images = self.images
+        if self.image_executor is not None and self._last_evaluations is not None:
+            images = self.evaluated_snapshot_images()
+        _write_step_directory(directory, step, images)
 
     def plot_band(self, filename: str | Path) -> None:
         import matplotlib.pyplot as plt
@@ -1199,7 +1149,7 @@ def _make_optimizer(
     candidate_step_retry_factor: float = 0.5,
     candidate_step_manifest: str | Path | None = None,
 ):
-    kwargs = {} if optimizer_kwargs is None else dict(optimizer_kwargs)
+    kwargs = {} if optimizer_kwargs is None else optimizer_kwargs
     # run_vcneb resolves aliases once, before the first optimizer is built.
     if name == "FIRE" and chain.candidate_validator is None:
         return FIRE(chain, logfile=logfile, **kwargs)
@@ -1227,11 +1177,17 @@ def _make_optimizer(
     return fire[name](chain, logfile=logfile, **controls, **kwargs)
 
 
-def _is_line_search_failure(error: BaseException) -> bool:
-    """Return whether an optimizer error is the recoverable ASE line-search failure."""
-
-    message = str(error).lower().replace("-", " ")
-    return "line search failed" in message or "linesearch failed" in message
+def _run_attempt(opt, *, fmax, steps, can_retry):
+    """Return a recoverable ASE line-search error, propagating all other errors."""
+    try:
+        opt.run(fmax=fmax, steps=steps)
+    except Exception as exc:
+        if can_retry:
+            message = str(exc).lower().replace("-", " ")
+            if "line search failed" in message or "linesearch failed" in message:
+                return str(exc)
+        raise
+    return None
 
 
 def _optimizer_uses_line_search(name: str, optimizer_kwargs: Mapping[str, object]) -> bool:
@@ -1242,73 +1198,62 @@ def _optimizer_uses_line_search(name: str, optimizer_kwargs: Mapping[str, object
     )
 
 
-def _line_search_retry_kwargs(
-    optimizer_kwargs: Mapping[str, object],
-    *,
-    retry_index: int,
-    factor: float,
-    optimizer_key: str,
-) -> dict[str, object]:
-    """Reduce the ASE line-search step cap for one fresh optimizer attempt."""
-
-    kwargs = dict(optimizer_kwargs)
-    scale = factor ** int(retry_index)
+def _retry_options(name, base, error, completed_steps, *, factor, history, log):
+    """Scale the original ASE step caps and record the new attempt."""
+    retry_index = len(history) + 1
+    scale = factor ** retry_index
+    kwargs = dict(base)
+    # Use 0.1's explicit fallback caps, independent of the ASE version.
     maxstep = kwargs.get("maxstep")
-    if maxstep is None:
-        # ASE's BFGSLineSearch default is 0.2 Angstrom.  Materialize the
-        # reduced value so a retry is deterministic rather than relying on a
-        # version-dependent default.
-        kwargs["maxstep"] = 0.2 * scale
-    else:
-        kwargs["maxstep"] = float(maxstep) * scale
+    kwargs["maxstep"] = (0.2 if maxstep is None else float(maxstep)) * scale
     if "stpmax" in kwargs:
         kwargs["stpmax"] = float(kwargs["stpmax"]) * scale
-    elif optimizer_key == "BFGSLineSearch":
-        # BFGSLineSearch defaults to 50.0; make the retry cap explicit.
+    elif name == "BFGSLineSearch":
         kwargs["stpmax"] = 50.0 * scale
+
+    history.append({
+        "retry_index": retry_index,
+        "failed_step": completed_steps,
+        "error": error,
+        "optimizer_kwargs": kwargs,
+    })
+    if log is not None:
+        log(
+            f"line_search_retry={retry_index} failed_step={completed_steps} "
+            f"maxstep={kwargs.get('maxstep')} stpmax={kwargs.get('stpmax')}"
+        )
     return kwargs
 
 
-def _next_snapshot_step(directory: str | Path) -> int:
-    root = Path(directory)
-    if not root.exists():
-        return 0
-    next_step = 0
-    for path in root.iterdir():
-        name = path.name
-        if name.startswith("chain_step_") and name.endswith(".traj"):
-            token = name.removeprefix("chain_step_").removesuffix(".traj")
-        elif name.startswith("step_"):
-            token = name.removeprefix("step_")
-        else:
-            continue
-        try:
-            next_step = max(next_step, int(token) + 1)
-        except ValueError:
-            continue
-    return next_step
+def _attach_observers(opt, chain, save_snapshot, climb_after):
+    """Save the current state before enabling CI for the next step."""
+    opt.attach(save_snapshot, interval=1)
+    if not climb_after:
+        return
+
+    def enable_climbing_image():
+        if getattr(opt, "nsteps", 0) >= climb_after:
+            chain.climb = True
+
+    opt.attach(enable_climbing_image, interval=1)
 
 
-def _write_json_atomic(path: str | Path, payload: Mapping[str, object]) -> None:
-    """Persist a small machine-readable report without exposing partial JSON."""
+def _step_count(value, message):
+    # Legacy run_vcneb accepts integral floats, unlike strict JSON input.
+    if isinstance(value, bool) or int(value) != value or value < 0:
+        raise ValueError(message)
+    return int(value)
 
-    destination = Path(path)
-    destination.parent.mkdir(parents=True, exist_ok=True)
-    fd, temporary = tempfile.mkstemp(
-        prefix=f".{destination.name}.", suffix=".tmp", dir=destination.parent
-    )
+
+def _line_search_factor(value):
+    message = "line_search_retry_factor must be a finite number in (0, 1)"
     try:
-        with os.fdopen(fd, "w", encoding="utf-8") as handle:
-            json.dump(payload, handle, indent=2, ensure_ascii=False, sort_keys=True)
-            handle.write("\n")
-            handle.flush()
-            os.fsync(handle.fileno())
-        os.replace(temporary, destination)
-    finally:
-        try:
-            os.unlink(temporary)
-        except FileNotFoundError:
-            pass
+        factor = float(value)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(message) from exc
+    if not np.isfinite(factor) or not 0.0 < factor < 1.0:
+        raise ValueError(message)
+    return factor
 
 
 def run_vcneb(
@@ -1374,32 +1319,18 @@ def run_vcneb(
     """
 
     if climb_after is not None:
-        if isinstance(climb_after, bool) or int(climb_after) != climb_after or climb_after < 0:
-            raise ValueError("climb_after must be a non-negative integer or None")
-        climb_after = int(climb_after)
+        climb_after = _step_count(climb_after, "climb_after must be a non-negative integer or None")
     if not climb:
         climb_after = None
-    if (isinstance(candidate_step_retries, bool) or int(candidate_step_retries) != candidate_step_retries
-            or candidate_step_retries < 0):
-        raise ValueError("candidate_step_retries must be a nonnegative integer")
+    _step_count(candidate_step_retries, "candidate_step_retries must be a nonnegative integer")
     if not np.isfinite(candidate_step_retry_factor) or not 0 < candidate_step_retry_factor < 1:
         raise ValueError("candidate_step_retry_factor must be in (0, 1)")
-    effective_candidate_validator = _candidate_checks(images, candidate_validator, maximum_cell_step)
+    validator = _candidate_checks(images, candidate_validator, maximum_cell_step)
     spec = get_optimizer_spec(optimizer)
-    optimizer = spec.name
-    if candidate_step_retries and (
-        effective_candidate_validator is None or spec.family != "fire"
-    ):
+    if candidate_step_retries and (validator is None or spec.family != "fire"):
         raise ValueError("candidate step backtracking requires a candidate validator and a FIRE optimizer")
-    if isinstance(line_search_retries, bool) or int(line_search_retries) != line_search_retries or line_search_retries < 0:
-        raise ValueError("line_search_retries must be a non-negative integer")
-    line_search_retries = int(line_search_retries)
-    try:
-        line_search_retry_factor = float(line_search_retry_factor)
-    except (TypeError, ValueError) as exc:
-        raise ValueError("line_search_retry_factor must be a finite number in (0, 1)") from exc
-    if not np.isfinite(line_search_retry_factor) or not 0.0 < line_search_retry_factor < 1.0:
-        raise ValueError("line_search_retry_factor must be a finite number in (0, 1)")
+    line_search_retries = _step_count(line_search_retries, "line_search_retries must be a non-negative integer")
+    line_search_retry_factor = _line_search_factor(line_search_retry_factor)
 
     require_stress = cell_mask is None or bool(np.any(np.asarray(cell_mask, dtype=float)))
     if validate_calculators:
@@ -1423,138 +1354,52 @@ def run_vcneb(
         wrap_positions=wrap_positions,
         parallel=parallel,
         image_executor=image_executor,
-        candidate_validator=effective_candidate_validator,
+        candidate_validator=validator,
         log=log,
     )
-    base_optimizer_kwargs = {} if optimizer_kwargs is None else dict(optimizer_kwargs)
-    line_search_enabled = _optimizer_uses_line_search(optimizer, base_optimizer_kwargs)
-    opt = _make_optimizer(optimizer, chain, logfile, base_optimizer_kwargs,
-                          candidate_step_retries=candidate_step_retries,
-                          candidate_step_retry_factor=candidate_step_retry_factor,
-                          candidate_step_manifest=candidate_step_manifest)
-
-    if trajectory_mode not in {"w", "a"}:
-        raise ValueError("trajectory_mode must be 'w' or 'a'")
-    traj = Trajectory(str(trajectory), trajectory_mode) if trajectory else None
-    if snapshot_start is None:
-        snapshot_start = _next_snapshot_step(snapshot_dir) if trajectory_mode == "a" and snapshot_dir is not None else 0
-    if snapshot_start < 0:
-        raise ValueError("snapshot_start must be non-negative")
-    step_counter = {"value": int(snapshot_start)}
-
-    def save_snapshot() -> None:
-        snapshots = chain.evaluated_snapshot_images()
-        if traj is not None:
-            for image in snapshots:
-                traj.write(image)
-        if snapshot_dir is not None:
-            chain.write_step_directory(snapshot_dir, step_counter["value"])
-        step_counter["value"] += 1
-
-    def attach_observers(current_optimizer: object) -> None:
-        current_optimizer.attach(save_snapshot, interval=1)
-        if climb_after is not None and climb_after > 0:
-            def enable_climbing_image() -> None:
-                if getattr(current_optimizer, "nsteps", 0) >= climb_after:
-                    chain.climb = True
-
-            current_optimizer.attach(enable_climbing_image, interval=1)
-
-    attach_observers(opt)
-    retry_history: list[dict[str, object]] = []
-
-    def restart_after_failure(opt, exc, completed_steps):
-        retry_index = len(retry_history) + 1
-        retry_kwargs = _line_search_retry_kwargs(
-            base_optimizer_kwargs,
-            retry_index=retry_index,
-            factor=line_search_retry_factor,
-            optimizer_key=optimizer,
-        )
-        retry_history.append(
-            {
-                "retry_index": retry_index,
-                "failed_step": completed_steps,
-                "error": str(exc),
-                "optimizer_kwargs": retry_kwargs,
-            }
-        )
-        if log is not None:
-            log(
-                f"line_search_retry={retry_index} failed_step={completed_steps} "
-                f"maxstep={retry_kwargs.get('maxstep')} stpmax={retry_kwargs.get('stpmax')}"
-            )
-        close = getattr(opt, "close", None)
-        if callable(close):
-            close()
-        opt = _make_optimizer(optimizer, chain, logfile, retry_kwargs)
-        # ASE counts successful optimizer steps in ``nsteps``.  Carry
-        # that count into the fresh instance so observers, staged CI,
-        # and the remaining-step budget retain global semantics.
-        opt.nsteps = completed_steps
-        attach_observers(opt)
-        return opt
-
-    completed_steps = 0
+    base = {} if optimizer_kwargs is None else dict(optimizer_kwargs)
+    line_search = _optimizer_uses_line_search(spec.name, base)
+    opt = _make_optimizer(
+        spec.name, chain, logfile, base,
+        candidate_step_retries=candidate_step_retries,
+        candidate_step_retry_factor=candidate_step_retry_factor,
+        candidate_step_manifest=candidate_step_manifest,
+    )
+    output = _RunOutput(
+        chain, trajectory=trajectory, trajectory_mode=trajectory_mode,
+        snapshot_dir=snapshot_dir, snapshot_start=snapshot_start,
+    )
+    history = []
+    completed = 0
     try:
-        while True:
-            try:
-                opt.run(fmax=fmax, steps=max(0, int(steps) - completed_steps))
-                break
-            except Exception as exc:
-                completed_steps = int(getattr(opt, "nsteps", completed_steps))
-                if (
-                    len(retry_history) >= line_search_retries
-                    or not line_search_enabled
-                    or not _is_line_search_failure(exc)
-                ):
-                    raise
-                opt = restart_after_failure(opt, exc, completed_steps)
+        with closing(output):
+            while True:
+                _attach_observers(opt, chain, output.save, climb_after)
+                error = _run_attempt(
+                    opt, fmax=fmax, steps=max(0, int(steps) - completed),
+                    can_retry=line_search and len(history) < line_search_retries,
+                )
+                if error is None:
+                    break
+                # Carry the global step count through a fresh ASE optimizer.
+                completed = int(getattr(opt, "nsteps", completed))
+                options = _retry_options(
+                    spec.name, base, error, completed,
+                    factor=line_search_retry_factor, history=history, log=log,
+                )
+                close = getattr(opt, "close", None)
+                if callable(close):
+                    close()
+                opt = _make_optimizer(spec.name, chain, logfile, options)
+                opt.nsteps = completed
     except Exception as exc:
-        if traj is not None:
-            traj.close()
-            traj = None
         if failure_report is not None:
-            diagnostic_paths = _calculator_diagnostic_paths(chain.images)
-            payload = {
-                "status": "failed",
-                "error_type": type(exc).__name__,
-                "failure_category": "candidate_step_rejected" if isinstance(exc, CandidateStepRejected) else classify_calculator_failure(
-                    exc,
-                    diagnostic_paths=diagnostic_paths,
-                ),
-                "error": str(exc),
-                "optimizer": str(optimizer),
-                "optimizer_steps_completed": int(getattr(opt, "nsteps", 0)),
-                "candidate_step_retries_allowed": candidate_step_retries,
-                "candidate_step_history": getattr(opt, "candidate_step_history", []),
-                "candidate_rejection_details": exc.details if isinstance(exc, CandidateStepRejected) else [],
-                "line_search_retries_allowed": line_search_retries,
-                "line_search_retries_used": len(retry_history),
-                "line_search_retry_history": retry_history,
-                "snapshot_steps_written": max(0, int(step_counter["value"])),
-                "n_images": len(chain.images),
-                "trajectory": str(trajectory) if trajectory is not None else None,
-                "snapshot_dir": str(snapshot_dir) if snapshot_dir is not None else None,
-                "diagnostic_paths": [str(path) for path in diagnostic_paths],
-                "recovery_hint": (
-                    "Inspect the preserved trajectory/snapshots, correct the calculator or "
-                    "optimizer settings, then resume from the latest complete chain snapshot."
-                ),
-            }
-            try:
-                _write_json_atomic(failure_report, payload)
-            except Exception:
-                # Preserve the original calculator/optimizer exception if the
-                # optional diagnostic path itself is unavailable.
-                pass
+            output.write_failure(
+                failure_report, exc, name=spec.name, optimizer=opt,
+                candidate_retries=candidate_step_retries,
+                line_search_retries=line_search_retries, retry_history=history,
+            )
         raise
-    finally:
-        if traj is not None:
-            traj.close()
-    # Expose recovery provenance on the returned ASE optimizer without
-    # changing ASE's public state model.  A zero-length list is the common
-    # no-retry case and is safe for callers to serialize directly.
-    setattr(opt, "line_search_retries_used", len(retry_history))
-    setattr(opt, "line_search_retry_history", list(retry_history))
+    opt.line_search_retries_used = len(history)
+    opt.line_search_retry_history = history
     return chain, opt
