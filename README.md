@@ -82,7 +82,9 @@ FIRE(band).run(fmax=0.03)
 ```
 
 For a single call, use `result = ph.relax(images, cell="unfixed")` on images
-with calculators attached. Inspect `result.converged` and `result.barrier_eV`.
+with calculators attached. To set a step limit, pass `maxstep=0.05` directly
+to `ph.relax` or use `optimizer_kwargs={"maxstep": 0.05}`. Supply it once.
+Inspect `result.converged` and `result.barrier_eV`.
 Providing a factory replaces attached calculators. In-memory factories
 receive `None` for the directory. Supply a fresh `workdir` for file-based
 calculators. A moving cell requires ASE stress as well as energy and forces.

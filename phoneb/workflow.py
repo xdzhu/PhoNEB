@@ -4,10 +4,12 @@ from __future__ import annotations
 from dataclasses import dataclass
 from functools import partial
 import json
+from numbers import Real
 from pathlib import Path
 
 import numpy as np
 
+from . import optimizer_registry
 from .backends import _attach as attach
 from .band import CellBoundary as CellBoundary, PhoNEB
 from .config import PreparedRun, check_fresh_run, resolve_climb
@@ -82,6 +84,24 @@ def _solve(run, *, fmax, climb, use_optimizer_energies=False, **options):
     return result, reached, band.gradient_norm(gradient)
 
 
+def _prepare_optimizer(options):
+    """Check the optimizer before a file-backed calculator can start a process."""
+    if "optimizer" in options:
+        optimizer_registry.get_optimizer_spec(options["optimizer"])
+    if "maxstep" not in options:
+        return
+
+    step = options.pop("maxstep")
+    if isinstance(step, bool) or not isinstance(step, Real) or not 0 < step < np.inf:
+        raise ValueError("maxstep must be finite and positive")
+    supplied = options.get("optimizer_kwargs")
+    kwargs = {} if supplied is None else dict(supplied)
+    if "maxstep" in kwargs:
+        raise ValueError("supply maxstep either directly or in optimizer_kwargs, not both")
+    kwargs["maxstep"] = step
+    options["optimizer_kwargs"] = kwargs
+
+
 def relax(images, *, cell, fixed_axes=None, allow_tilt=False, pressure_gpa=0.,
           calculator_factory=None, workdir=None, climb=None, climb_after=None,
           reference=None, modes=None, selected=None, complete_endpoint=False,
@@ -90,6 +110,9 @@ def relax(images, *, cell, fixed_axes=None, allow_tilt=False, pressure_gpa=0.,
 
     As in 0.1, passing a factory explicitly replaces the images' calculators.
     Omit it to keep the calculators already attached to the images.
+
+    Supply a positive finite maxstep directly or in optimizer_kwargs.
+    If omitted, the selected optimizer keeps its own default.
     """
     climb = resolve_climb(climb, climb_after)
     run = PreparedRun.from_images(
@@ -103,6 +126,7 @@ def relax(images, *, cell, fixed_axes=None, allow_tilt=False, pressure_gpa=0.,
         raise ValueError("relax requires an interior image")
     if type(steps) is not int or steps < 1 or not np.isfinite(fmax) or fmax <= 0:
         raise ValueError("provide positive steps and fmax")
+    _prepare_optimizer(opts)
     folder = None if workdir is None else Path(workdir)
     if folder is not None:
         check_fresh_run(folder)

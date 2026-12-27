@@ -1,7 +1,9 @@
 """User-facing preflight checks that must precede calculator construction."""
 import json
 import sys
+from unittest.mock import Mock
 
+import numpy as np
 import pytest
 from ase import Atoms
 from ase.io import read, write
@@ -9,6 +11,7 @@ from ase.io import read, write
 import phoneb as ph
 from phoneb import cli, material_runner
 from phoneb.config import prepare_run
+from phoneb.demo import Pair, example_inputs
 
 
 def _config(tmp_path, **overrides):
@@ -72,3 +75,44 @@ def test_check_after_mode_perturbation():
     assert images[1].get_distance(0, 1) == pytest.approx(0.4)
     with pytest.raises(ValueError, match="image 1 minimum interatomic distance"):
         ph.validate_path_geometry(images, minimum_distance=1.0)
+
+
+@pytest.mark.parametrize("options, message", [
+    ({"optimizer": "mistyped"}, "unknown PhoNEB optimizer"),
+    ({"maxstep": 0.05, "optimizer_kwargs": {"maxstep": 0.05}}, "maxstep"),
+    *[({"maxstep": value}, "maxstep") for value in (None, True, 0, -1, np.inf, np.nan, "0.1")],
+])
+def test_invalid_optimizer_options_have_no_side_effects(tmp_path, options, message):
+    images = example_inputs()[2][::4]
+    original = [Pair() for _ in images]
+    for image, calc in zip(images, original):
+        image.calc = calc
+    factory = Mock(return_value=Pair())
+    directory = tmp_path / "work"
+    with pytest.raises(ValueError, match=message):
+        ph.relax(images, cell="fixed", calculator_factory=factory, workdir=directory, **options)
+    factory.assert_not_called()
+    assert not directory.exists()
+    assert [image.calc for image in images] == original
+
+
+@pytest.mark.parametrize("optimizer", [
+    "FIRE", "block-fire", "split_fire", "ImageScaledFIRE", "StagedFIRE",
+    "BFGS", "LBFGS", "bfgs-linesearch",
+])
+def test_maxstep_matches_nested_option(optimizer):
+    def run(**options):
+        images = example_inputs()[2][::2]
+        return ph.relax(images, cell="fixed", calculator_factory=lambda *_: Pair(),
+                        optimizer=optimizer, steps=2, fmax=0.001, **options)
+
+    extra = {"dt": 0.03} if optimizer == "FIRE" else {}
+    expected = run(optimizer_kwargs=dict(extra, maxstep=0.006))
+    original = extra.copy()
+    actual = run(maxstep=0.006, optimizer_kwargs=extra if extra else None)
+    assert extra == original
+    assert actual.optimizer.nsteps == expected.optimizer.nsteps == 2
+    assert actual.barrier_eV == expected.barrier_eV
+    for a, b in zip(actual.images, expected.images):
+        np.testing.assert_array_equal(a.positions, b.positions)
+        np.testing.assert_array_equal(a.cell.array, b.cell.array)
