@@ -14,13 +14,12 @@ import json
 import os
 from pathlib import Path
 import re
-from typing import Callable, Mapping
+from typing import Callable as Callable, Mapping
 
 from ase import Atoms
 from ase.io import write
 
-
-CalculatorFactory = Callable[[int, Atoms, Path], object]
+from .backends import CalculatorFactory, _attach_with_layout
 
 _REQUIRED_CONTROL = {
     "calculation": "scf",
@@ -174,13 +173,10 @@ def attach_qe_calculators(
 ) -> None:
     """Attach one QE calculator in one immutable directory per path image."""
 
-    root = Path(workdir)
-    root.mkdir(parents=True, exist_ok=True)
-    for image_index, image in enumerate(images):
-        image_dir = root / f"{image_index:02d}"
-        image_dir.mkdir(parents=True, exist_ok=True)
-        write(image_dir / "POSCAR.start", image, format="vasp", direct=True, vasp5=True)
-        image.calc = factory(image_index, image, image_dir)
+    _attach_with_layout(
+        images, workdir, factory, writer=write,
+        directory_pattern="{:02d}", structure_filename="POSCAR.start",
+    )
 
 
 def make_ase_espresso_factory(

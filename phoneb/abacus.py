@@ -10,14 +10,13 @@ from __future__ import annotations
 from pathlib import Path
 import math
 import re
-from typing import Callable, Mapping, Optional
+from typing import Callable as Callable, Mapping, Optional
 
 from ase import Atoms
 import numpy as np
 from ase.io import write
 
-
-CalculatorFactory = Callable[[int, Atoms, Path], object]
+from .backends import CalculatorFactory, _attach_with_layout
 
 _ABACUS_FLOAT = r"[-+]?(?:\d+(?:\.\d*)?|\.\d+)(?:[EeDd][-+]?\d+)?"
 
@@ -232,13 +231,10 @@ def attach_abacus_calculators(
     workdir: str | Path,
     factory: CalculatorFactory,
 ) -> None:
-    root = Path(workdir)
-    root.mkdir(parents=True, exist_ok=True)
-    for image_index, image in enumerate(images):
-        image_dir = root / f"{image_index:02d}"
-        image_dir.mkdir(parents=True, exist_ok=True)
-        write(image_dir / "STRU.start.vasp", image, format="vasp", direct=True, vasp5=True)
-        image.calc = factory(image_index, image, image_dir)
+    _attach_with_layout(
+        images, workdir, factory, writer=write,
+        directory_pattern="{:02d}", structure_filename="STRU.start.vasp",
+    )
 
 
 def make_ase_abacus_factory(

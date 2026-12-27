@@ -179,12 +179,20 @@ def attach_image_calculators(
     backend instead of maintaining backend-specific loops.
     """
 
+    _attach_with_layout(
+        images, workdir, factory, writer=write,
+        directory_pattern="image_{:04d}", structure_filename=structure_filename,
+    )
+
+
+def _attach_with_layout(images, workdir, factory, *, writer, directory_pattern, structure_filename):
+    """Write each adapter's initial structure before constructing its calculator."""
     root = Path(workdir)
     root.mkdir(parents=True, exist_ok=True)
     for image_index, image in enumerate(images):
-        image_dir = root / f"image_{image_index:04d}"
+        image_dir = root / directory_pattern.format(image_index)
         image_dir.mkdir(parents=True, exist_ok=True)
-        write(image_dir / structure_filename, image, format="vasp", direct=True, vasp5=True)
+        writer(image_dir / structure_filename, image, format="vasp", direct=True, vasp5=True)
         image.calc = factory(image_index, image, image_dir)
 
 
