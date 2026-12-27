@@ -11,7 +11,7 @@ from ._geometry import (
     _set_geometry, _validate_cell_matrix, cell_from_deformation, cell_matrix,
     deformation_from_cell, path_geometry_diagnostics, validate_path_geometry,
 )
-from ._run_io import read_chain_trajectory
+from ._run_io import read_chain_trajectory, read_chain_with_results as read_chain_with_results
 
 Array = np.ndarray
 

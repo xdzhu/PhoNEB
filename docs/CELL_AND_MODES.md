@@ -132,6 +132,26 @@ past half a cell in small steps. Folding each image back to the reference
 would erase this winding. The projection rejects discontinuous input
 and ambiguous half-cell steps.
 
+## Read a saved chain
+
+For analysis with stored energies and forces, read the last complete
+snapshot. Include both endpoints in `n_images`. Pass `step=0` for the
+first complete chain.
+
+```python
+from phoneb.path import read_chain_with_results
+
+images = read_chain_with_results("phoneb.traj", n_images=9)
+work = ph.phonon_path_work(images, reference, gamma)
+```
+
+The reader preserves the results saved by ASE. It cannot supply missing
+properties or update results after a structure changes. Path work needs
+forces and energies on every image, plus stress for a varying cell. Pass
+the run pressure to `phonon_path_work` as `pressure_GPa` when applicable.
+To restart with fresh calculators, use `ph.read_chain_trajectory` for
+geometry alone. Both readers ignore an incomplete trailing snapshot.
+
 ## JSON example
 
 This example assumes a bulk transition with registered atoms and a Phonopy

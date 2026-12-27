@@ -24,7 +24,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from phoneb.path_work import phonon_path_work
-from phoneb.path import read_chain_trajectory
+from phoneb.path import read_chain_trajectory, read_chain_with_results
 from phoneb.phonons import (
     diagonalize_gamma_modes,
     force_constants_to_eV_per_A2,
@@ -347,20 +347,10 @@ def main() -> None:
     if args.n_images < 2:
         raise ValueError("--n-images includes endpoints and must be at least 2")
     reference = read(args.reference)
-    if args.work_pressure_gpa is None:
-        if args.work_groups is not None:
-            raise ValueError("--work-groups requires --work-pressure-gpa")
-        images = read_chain_trajectory(args.trajectory, n_images=args.n_images, step=args.trajectory_step)
-    else:
-        from ase.io.trajectory import Trajectory
-        # Preserve single-point results. Ignore partial snapshots just as the
-        # geometry-only reader does, without detaching calculators via copy().
-        with Trajectory(args.trajectory) as frames:
-            steps = len(frames) // args.n_images
-            if not -steps <= args.trajectory_step < steps:
-                raise IndexError("No complete snapshot at this trajectory step")
-            start = (args.trajectory_step % steps) * args.n_images
-            images = list(frames[start:start + args.n_images])
+    if args.work_groups is not None and args.work_pressure_gpa is None:
+        raise ValueError("--work-groups requires --work-pressure-gpa")
+    reader = read_chain_trajectory if args.work_pressure_gpa is None else read_chain_with_results
+    images = reader(args.trajectory, n_images=args.n_images, step=args.trajectory_step)
     force_constants, masses_amu = load_gamma_force_constants(args.force_constants)
     phonopy_eigenpairs = load_phonopy_gamma_eigenpairs(args.phonopy_eigenpairs) if args.phonopy_eigenpairs else None
     reference, translation = translate_reference_fractional(reference, args.reference_translation)

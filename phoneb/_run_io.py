@@ -28,20 +28,43 @@ def read_chain_trajectory(
     ``run_vcneb`` stores each optimizer snapshot as ``n_images`` consecutive
     trajectory frames.  Interrupted writes can leave a partial tail; negative
     steps count over complete snapshots only, so ``step=-1`` returns the latest
-    complete chain and ignores any partial trailing frames.
+    complete chain and ignores any partial trailing frames. Copies omit
+    calculator results so that a new run can attach fresh calculators.
     """
+    return _read_snapshot(path, n_images, step, keep_results=False)
 
+
+def read_chain_with_results(
+    path: str | Path,
+    *,
+    n_images: int,
+    step: int = -1,
+) -> list[Atoms]:
+    """Read a complete chain for analysis, preserving stored ASE single points.
+
+    Count both endpoints in n_images. Negative steps count from the last
+    complete chain. Missing results are never computed or filled in. Stored
+    energies, forces and stresses only apply to the saved structures.
+    """
+    return _read_snapshot(path, n_images, step, keep_results=True)
+
+
+def _read_snapshot(path, n_images, step, *, keep_results):
     if n_images < 2:
         raise ValueError("n_images must include endpoints and be at least 2")
     with Trajectory(str(path), "r") as trajectory:
-        frames = list(trajectory)
-    complete_steps = len(frames) // n_images
-    if complete_steps == 0:
-        raise ValueError(f"No complete {n_images}-image chain found in {path}")
-    step_index = complete_steps + step if step < 0 else step
-    if step_index < 0 or step_index >= complete_steps:
-        raise IndexError(f"Trajectory {path} has {complete_steps} complete chain snapshots; got step {step}")
-    chain = [frame.copy() for frame in frames[step_index * n_images : (step_index + 1) * n_images]]
+        # Recovery historically decodes the entire file, including the tail.
+        # Analysis only needs to decode the requested complete chain.
+        frames = trajectory if keep_results else list(trajectory)
+        complete_steps = len(frames) // n_images
+        if complete_steps == 0:
+            raise ValueError(f"No complete {n_images}-image chain found in {path}")
+        index = complete_steps + step if step < 0 else step
+        if not 0 <= index < complete_steps:
+            raise IndexError(f"Trajectory {path} has {complete_steps} complete chain snapshots; got step {step}")
+        start = index * n_images
+        snapshot = frames[start:start + n_images]
+        chain = list(snapshot) if keep_results else [frame.copy() for frame in snapshot]
     _validate_chain_compatibility(chain)
     return chain
 
