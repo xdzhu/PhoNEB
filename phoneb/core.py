@@ -1995,61 +1995,31 @@ def _make_optimizer(
     candidate_step_manifest: str | Path | None = None,
 ):
     kwargs = {} if optimizer_kwargs is None else dict(optimizer_kwargs)
-    key = name.upper()
-    if key == "FIRE":
-        if chain.candidate_validator is not None:
-            return CheckedFIRE(chain, logfile=logfile, max_candidate_retries=candidate_step_retries,
-                               candidate_retry_factor=candidate_step_retry_factor,
-                               candidate_manifest=candidate_step_manifest, **kwargs)
+    # run_vcneb resolves aliases once, before the first optimizer is built.
+    if name == "FIRE" and chain.candidate_validator is None:
         return FIRE(chain, logfile=logfile, **kwargs)
-    if key in {"BLOCKFIRE", "BLOCK_FIRE", "BLOCK-FIRE"}:
-        return BlockFIRE(
-            chain,
-            logfile=logfile,
-            block_mode="image",
-            max_candidate_retries=candidate_step_retries,
-            candidate_retry_factor=candidate_step_retry_factor,
-            candidate_manifest=candidate_step_manifest,
-            **kwargs,
-        )
-    if key in {"SPLITFIRE", "SPLIT_FIRE", "SPLIT-FIRE"}:
-        return BlockFIRE(
-            chain,
-            logfile=logfile,
-            block_mode="atomic-cell",
-            max_candidate_retries=candidate_step_retries,
-            candidate_retry_factor=candidate_step_retry_factor,
-            candidate_manifest=candidate_step_manifest,
-            **kwargs,
-        )
-    if key in {"IMAGESCALEDFIRE", "IMAGE_SCALED_FIRE", "IMAGE-SCALED-FIRE"}:
-        return ImageScaledFIRE(
-            chain,
-            logfile=logfile,
-            max_candidate_retries=candidate_step_retries,
-            candidate_retry_factor=candidate_step_retry_factor,
-            candidate_manifest=candidate_step_manifest,
-            **kwargs,
-        )
-    if key in {"STAGEDFIRE", "STAGED_FIRE", "STAGED-FIRE"}:
-        return StagedFIRE(
-            chain,
-            logfile=logfile,
-            max_candidate_retries=candidate_step_retries,
-            candidate_retry_factor=candidate_step_retry_factor,
-            candidate_manifest=candidate_step_manifest,
-            **kwargs,
-        )
-    if key == "LBFGS":
-        return LBFGS(chain, logfile=logfile, **kwargs)
-    if key == "BFGS":
-        return BFGS(chain, logfile=logfile, **kwargs)
-    if key in {"BFGSLINESEARCH", "BFGS_LINESEARCH", "BFGS-LINESEARCH"}:
-        return BFGSLineSearch(chain, logfile=logfile, **kwargs)
-    raise ValueError(
-        f"Unknown optimizer {name!r}; choose FIRE, ImageScaledFIRE, StagedFIRE, "
-        "BlockFIRE, SplitFIRE, BFGS, LBFGS, or BFGSLineSearch"
+
+    standard = {"LBFGS": LBFGS, "BFGS": BFGS, "BFGSLineSearch": BFGSLineSearch}
+    if name in standard:
+        return standard[name](chain, logfile=logfile, **kwargs)
+
+    fire = {
+        "FIRE": CheckedFIRE,
+        "BlockFIRE": BlockFIRE,
+        "SplitFIRE": BlockFIRE,
+        "ImageScaledFIRE": ImageScaledFIRE,
+        "StagedFIRE": StagedFIRE,
+    }
+    if name not in fire:
+        raise ValueError(f"Unknown optimizer {name!r}")
+    controls = dict(
+        max_candidate_retries=candidate_step_retries,
+        candidate_retry_factor=candidate_step_retry_factor,
+        candidate_manifest=candidate_step_manifest,
     )
+    if name in ("BlockFIRE", "SplitFIRE"):
+        controls["block_mode"] = "image" if name == "BlockFIRE" else "atomic-cell"
+    return fire[name](chain, logfile=logfile, **controls, **kwargs)
 
 
 def _is_line_search_failure(error: BaseException) -> bool:
@@ -2062,10 +2032,9 @@ def _is_line_search_failure(error: BaseException) -> bool:
 def _optimizer_uses_line_search(name: str, optimizer_kwargs: Mapping[str, object]) -> bool:
     """Return whether the selected ASE optimizer owns an explicit line search."""
 
-    key = str(name).upper().replace("-", "_")
-    if key in {"BFGSLINESEARCH", "BFGS_LINESEARCH"}:
-        return True
-    return key == "LBFGS" and bool(optimizer_kwargs.get("use_line_search", False))
+    return name == "BFGSLineSearch" or (
+        name == "LBFGS" and bool(optimizer_kwargs.get("use_line_search", False))
+    )
 
 
 def _line_search_retry_kwargs(
@@ -2089,7 +2058,7 @@ def _line_search_retry_kwargs(
         kwargs["maxstep"] = float(maxstep) * scale
     if "stpmax" in kwargs:
         kwargs["stpmax"] = float(kwargs["stpmax"]) * scale
-    elif optimizer_key in {"BFGSLINESEARCH", "BFGS_LINESEARCH", "BFGS-LINESEARCH"}:
+    elif optimizer_key == "BFGSLineSearch":
         # BFGSLineSearch defaults to 50.0; make the retry cap explicit.
         kwargs["stpmax"] = 50.0 * scale
     return kwargs
@@ -2135,6 +2104,25 @@ def _write_json_atomic(path: str | Path, payload: Mapping[str, object]) -> None:
             os.unlink(temporary)
         except FileNotFoundError:
             pass
+
+
+def _candidate_checks(images, validator, maximum_cell_step):
+    """Combine an optional image check with the per-step cell limit."""
+    if maximum_cell_step is None:
+        return validator
+    try:
+        limit = float(maximum_cell_step)
+    except (TypeError, ValueError) as exc:
+        raise ValueError("maximum_cell_step must be a finite positive number") from exc
+    if not np.isfinite(limit) or limit <= 0.0:
+        raise ValueError("maximum_cell_step must be a finite positive number")
+
+    def validate(candidates):
+        if validator is not None:
+            validator(candidates)
+        validate_candidate_cell_step(images, candidates, maximum_cell_step=limit)
+
+    return validate
 
 
 def run_vcneb(
@@ -2210,21 +2198,7 @@ def run_vcneb(
         raise ValueError("candidate_step_retries must be a nonnegative integer")
     if not np.isfinite(candidate_step_retry_factor) or not 0 < candidate_step_retry_factor < 1:
         raise ValueError("candidate_step_retry_factor must be in (0, 1)")
-    if maximum_cell_step is not None:
-        try:
-            maximum_cell_step = float(maximum_cell_step)
-        except (TypeError, ValueError) as exc:
-            raise ValueError("maximum_cell_step must be a finite positive number") from exc
-        if not np.isfinite(maximum_cell_step) or maximum_cell_step <= 0.0:
-            raise ValueError("maximum_cell_step must be a finite positive number")
-    effective_candidate_validator = candidate_validator
-    if maximum_cell_step is not None:
-        def validate_candidate(candidates: Sequence[Atoms]) -> None:
-            if candidate_validator is not None:
-                candidate_validator(candidates)
-            validate_candidate_cell_step(images, candidates, maximum_cell_step=maximum_cell_step)
-
-        effective_candidate_validator = validate_candidate
+    effective_candidate_validator = _candidate_checks(images, candidate_validator, maximum_cell_step)
     spec = get_optimizer_spec(optimizer)
     optimizer = spec.name
     if candidate_step_retries and (
@@ -2295,13 +2269,46 @@ def run_vcneb(
         current_optimizer.attach(save_snapshot, interval=1)
         if climb_after is not None and climb_after > 0:
             def enable_climbing_image() -> None:
-                if getattr(opt, "nsteps", 0) >= climb_after:
+                if getattr(current_optimizer, "nsteps", 0) >= climb_after:
                     chain.climb = True
 
             current_optimizer.attach(enable_climbing_image, interval=1)
 
     attach_observers(opt)
     retry_history: list[dict[str, object]] = []
+
+    def restart_after_failure(opt, exc, completed_steps):
+        retry_index = len(retry_history) + 1
+        retry_kwargs = _line_search_retry_kwargs(
+            base_optimizer_kwargs,
+            retry_index=retry_index,
+            factor=line_search_retry_factor,
+            optimizer_key=optimizer,
+        )
+        retry_history.append(
+            {
+                "retry_index": retry_index,
+                "failed_step": completed_steps,
+                "error": str(exc),
+                "optimizer_kwargs": retry_kwargs,
+            }
+        )
+        if log is not None:
+            log(
+                f"line_search_retry={retry_index} failed_step={completed_steps} "
+                f"maxstep={retry_kwargs.get('maxstep')} stpmax={retry_kwargs.get('stpmax')}"
+            )
+        close = getattr(opt, "close", None)
+        if callable(close):
+            close()
+        opt = _make_optimizer(optimizer, chain, logfile, retry_kwargs)
+        # ASE counts successful optimizer steps in ``nsteps``.  Carry
+        # that count into the fresh instance so observers, staged CI,
+        # and the remaining-step budget retain global semantics.
+        opt.nsteps = completed_steps
+        attach_observers(opt)
+        return opt
+
     completed_steps = 0
     try:
         while True:
@@ -2316,35 +2323,7 @@ def run_vcneb(
                     or not _is_line_search_failure(exc)
                 ):
                     raise
-                retry_index = len(retry_history) + 1
-                retry_kwargs = _line_search_retry_kwargs(
-                    base_optimizer_kwargs,
-                    retry_index=retry_index,
-                    factor=line_search_retry_factor,
-                    optimizer_key=str(optimizer).upper(),
-                )
-                retry_history.append(
-                    {
-                        "retry_index": retry_index,
-                        "failed_step": completed_steps,
-                        "error": str(exc),
-                        "optimizer_kwargs": retry_kwargs,
-                    }
-                )
-                if log is not None:
-                    log(
-                        f"line_search_retry={retry_index} failed_step={completed_steps} "
-                        f"maxstep={retry_kwargs.get('maxstep')} stpmax={retry_kwargs.get('stpmax')}"
-                    )
-                close = getattr(opt, "close", None)
-                if callable(close):
-                    close()
-                opt = _make_optimizer(optimizer, chain, logfile, retry_kwargs)
-                # ASE counts successful optimizer steps in ``nsteps``.  Carry
-                # that count into the fresh instance so observers, staged CI,
-                # and the remaining-step budget retain global semantics.
-                opt.nsteps = completed_steps
-                attach_observers(opt)
+                opt = restart_after_failure(opt, exc, completed_steps)
     except Exception as exc:
         if traj is not None:
             traj.close()
