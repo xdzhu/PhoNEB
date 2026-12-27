@@ -6,6 +6,8 @@ from typing import Callable, Sequence
 
 import numpy as np
 from ase import Atoms
+from ase.cell import Cell
+from ase.geometry import find_mic, minkowski_reduce
 
 from ._geometry import (
     _set_geometry, _validate_cell_matrix, cell_from_deformation, cell_matrix,
@@ -19,14 +21,19 @@ __all__ = ["interpolate", "infer_atom_mapping", "validate_atom_mapping",
            "validate_path_geometry", "path_geometry_diagnostics", "read_chain_trajectory"]
 
 
-def interpolate(initial, final, n_images, *, mode=None, **options):
-    """Include both endpoints. An optional mode perturbs only the initial path."""
+def interpolate(initial, final, n_images, *, mode=None, mic=True, **options):
+    """Interpolate both endpoints along the shortest periodic displacement.
+
+    The metric is the mean of the aligned endpoint cells. Set mic=False to
+    preserve explicit unwrapped displacements, including whole-cell hops.
+    A mode bends only the initial path, after the periodic branch is chosen.
+    """
     if mode is None:
         if "amplitude" in options:
             raise ValueError("amplitude needs a mode")
-        return interpolate_vcneb(initial, final, n_images, **options)
+        return interpolate_vcneb(initial, final, n_images, mic=mic, **options)
     from .modes import mode_guided_path
-    return mode_guided_path(initial, final, n_images, mode, **options)
+    return mode_guided_path(initial, final, n_images, mode, mic=mic, **options)
 
 
 def polar_rotation(matrix: Array) -> Array:
@@ -48,11 +55,29 @@ def remove_global_rotation(reference: Atoms, atoms: Atoms) -> None:
     atoms.set_positions(atoms.positions @ rot)
 
 
-def _fractional_delta(a: Array, b: Array, pbc: Sequence[bool], mic: bool) -> Array:
+def _fractional_delta(a, b, cell, pbc, mic):
+    """Choose a periodic image in the same metric used for atom assignment."""
     delta = np.asarray(a) - np.asarray(b)
-    if mic:
-        pbc_arr = np.asarray(pbc, dtype=bool)
-        delta[:, pbc_arr] -= np.rint(delta[:, pbc_arr])
+    if not mic or not np.any(pbc) or not len(delta):
+        return delta
+
+    # Keep the exact orthogonal result and the historical half-cell tie rule.
+    delta[:, pbc] -= np.rint(delta[:, pbc])
+    if not np.triu(cell @ cell.T, 1).any():
+        return delta
+
+    # A tilted nonperiodic vector must not bias the periodic search. For
+    # acute 3D cells reduce first so ASE's short-vector shortcut is safe.
+    search_cell = Cell(cell).uncomplete(pbc).complete()
+    if np.all(pbc):
+        search_cell, _ = minkowski_reduce(search_cell)
+    vectors = delta @ cell
+    nearest, lengths = find_mic(vectors, search_cell, pbc=pbc)
+    shorter = lengths < np.linalg.norm(vectors, axis=1) - 1e-12
+    if np.any(shorter):
+        # Apply only integer shifts in the original basis, retaining precision.
+        shifts = np.linalg.solve(cell.T, (vectors[shorter] - nearest[shorter]).T).T
+        delta[shorter] -= np.rint(shifts) * pbc
     return delta
 
 
@@ -143,7 +168,7 @@ def _assign_atoms(initial, final, groups, *, mic, translation=None):
         costs = np.empty((len(left), len(right)))
         targets = q1[right]
         for row, i in enumerate(left):
-            displacements = _fractional_delta(targets, q0[i], initial.pbc, mic)
+            displacements = _fractional_delta(targets, q0[i], distance_cell, initial.pbc, mic)
             for column, delta in enumerate(displacements):
                 # Keep the historical tie breaker and order of summation.
                 costs[row, column] = float(np.linalg.norm(delta @ distance_cell)) + 1e-12 * column
@@ -181,7 +206,7 @@ def _mapped_distances(initial, final, mapping, *, mic, translation=None):
     if translation is not None:
         q1 = q1 + translation
     distance_cell = 0.5 * (cell_matrix(initial) + cell_matrix(final))
-    for delta in _fractional_delta(q1[mapping], q0, initial.pbc, mic):
+    for delta in _fractional_delta(q1[mapping], q0, distance_cell, initial.pbc, mic):
         yield delta, float(np.linalg.norm(delta @ distance_cell))
 
 
@@ -386,6 +411,9 @@ def interpolate_vcneb(
 ) -> list[Atoms]:
     """Create an initial variable-cell band, including both endpoints.
 
+    This legacy entry point keeps mic=False. Use interpolate for the new
+    short periodic branch default.
+
     ``cell_interpolation`` selects the path in deformation-gradient space.
     ``linear`` is the historical default.  ``log_strain`` interpolates the
     matrix logarithm of symmetric-positive deformation gradients; this is
@@ -440,7 +468,8 @@ def interpolate_vcneb(
     reference_cell = cell_matrix(first)
     q0 = first.get_scaled_positions(wrap=False)
     q1 = last.get_scaled_positions(wrap=False)
-    dq = _fractional_delta(q1, q0, first.pbc, mic)
+    distance_cell = 0.5 * (reference_cell + cell_matrix(last))
+    dq = _fractional_delta(q1, q0, distance_cell, first.pbc, mic)
     deform0 = deformation_from_cell(cell_matrix(first), reference_cell)
     deform1 = deformation_from_cell(cell_matrix(last), reference_cell)
     log_deform0 = None
