@@ -170,6 +170,32 @@ class GammaModes:
         weights = np.repeat(np.sqrt(self.masses_amu), 3)
         return self.eigenvectors / weights[:, None]
 
+    def optical_groups(self, degeneracy_cm1=0.1) -> tuple[tuple[int, ...], ...]:
+        """Return zero-based optical multiplets ordered by signed frequency.
+
+        Adjacent frequencies within degeneracy_cm1 belong to the same group.
+        The acoustic triplet is identified by overlap with rigid translations.
+        Use the same tolerance when selecting modes in relax or release.
+        """
+        groups = _mode_groups(self, None, degeneracy_cm1)
+        return tuple(tuple(indices) for name, indices in groups.items() if name != "acoustic")
+
+    def project_path(self, images, *, reference, remove_translation=True) -> Array:
+        """Return signed Gamma amplitudes in sqrt(amu) Angstrom, shape (images, 3N).
+
+        Supply a continuous path in the registered reference order. Only the
+        first image chooses periodic representatives. The reference cell
+        removes affine strain and the default removes mass-weighted drift.
+        Columns include the acoustic modes. No calculator is used.
+        """
+        if not isinstance(remove_translation, bool):
+            raise ValueError("remove_translation must be a boolean")
+        displacements = _reference_displacements(images, reference, self)
+        if remove_translation:
+            drift = np.average(displacements, axis=1, weights=self.masses_amu)
+            displacements = displacements - drift[:, None, :]
+        return project_displacements_onto_gamma_modes(displacements, self)
+
 
 def anchored_gamma_axis_weights(
     modes: GammaModes,
@@ -540,22 +566,28 @@ def prepare_stages(images, reference, modes, stages, boundary, complete_endpoint
     return prepared
 
 
+def _reference_displacements(images, reference, modes):
+    """Register a path against the masses used for the Gamma basis."""
+    from .continuous_projection import continuous_reference_coordinates
+
+    for atoms in (reference, *images):
+        if len(atoms) != modes.n_atoms or not np.allclose(
+            atoms.get_masses(), modes.masses_amu, rtol=1e-4, atol=1e-6
+        ):
+            raise ValueError("phonon, reference and image masses must agree")
+    return continuous_reference_coordinates(images, reference)["displacements_A"]
+
+
 def _subspace(images, reference, modes, selected, boundary, *,
               complete_endpoint=False, degeneracy_cm1=0.1):
     """Combine selected Gamma displacements with a fixed mechanical boundary."""
-    from .continuous_projection import continuous_reference_coordinates
-
-    if len(images) < 3 or not len(reference) == modes.n_atoms:
+    if len(images) < 3 or len(reference) != modes.n_atoms:
         raise ValueError("need matching reference modes and at least three images")
     if not isinstance(complete_endpoint, bool):
         raise ValueError("explicit boolean cell and endpoint policies required")
-    masses = modes.masses_amu
-    if any(len(a) != len(reference) or not np.allclose(
-            a.get_masses(), masses, rtol=1e-4, atol=1e-6) for a in [reference, *images]):
-        raise ValueError("phonon, reference and image masses must agree")
-    chart = continuous_reference_coordinates(images, reference)
+    displacements = _reference_displacements(images, reference, modes)
     initial = images[0].cell.array
-    return _selected_basis(chart["displacements_A"], reference, initial, modes, selected,
+    return _selected_basis(displacements, reference, initial, modes, selected,
                            boundary, complete_endpoint, degeneracy_cm1)
 
 

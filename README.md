@@ -32,6 +32,7 @@ import phoneb as ph
 from phoneb.demo import Pair, example_inputs
 
 reference, gamma, images = example_inputs()
+print(gamma.optical_groups())  # ((3,), (4,), (5,)) for this model
 result = ph.release(
     images, reference, gamma,
     stages=[[3], [3, 4], "all"],
@@ -40,10 +41,13 @@ result = ph.release(
     pre_fmax=0.04, fmax=0.003, steps=200,
 )
 print(result.summary())
+q = gamma.project_path(result.images, reference=reference)
 ```
 
 The summary reads stored results. Use `result.stages` for the numerical
-records. To load a PhoNEB Phonopy export, use
+records. Each row of `q` contains signed mode amplitudes for one image of
+the continuous path. See [group weights and periodic paths](docs/CELL_AND_MODES.md#inspect-and-project-a-continuous-path).
+To load a PhoNEB Phonopy export, use
 `ph.GammaModes.from_phonopy_npz("gamma.npz", reference=reference)`.
 The archive must contain `frequencies_thz` and `eigenvectors_mass_weighted`.
 Check that the reference has the same atom order and masses as the phonon

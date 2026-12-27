@@ -103,6 +103,35 @@ Each release stage gets a distinct parent, e.g. `stage_0`. Always specify
 `workdir` for file-based calculators. In-memory examples accept `None`
 as the directory. Each image needs a separate calculator.
 
+## Inspect and project a continuous path
+
+Use the registered reference and the same mass order as the phonon calculation.
+Print the available optical groups before choosing stages. The frequency
+tolerance defaults to 0.1 cm⁻¹, as in `release`.
+
+```python
+groups = gamma.optical_groups()
+for group in groups:
+    print(group, gamma.frequencies_cm1[list(group)])
+
+q = gamma.project_path(result.images, reference=reference)
+weights = ph.mode_contribution_fractions(q)
+for group in groups:
+    print(group, weights[:, group].sum(axis=1))
+```
+
+`q` has one row per image and one column per mode, including the acoustic
+triplet. The signed amplitudes use √amu·Å. Affine cell deformation drops
+out in the reference frame. Pass `remove_translation=False` to retain
+rigid translation. Squared amplitude fractions describe geometry only.
+A group's sum is invariant under rotations within its degenerate basis.
+
+Keep the path continuous across periodic boundaries. Only the first image
+chooses representatives relative to the reference. A later atom can move
+past half a cell in small steps. Folding each image back to the reference
+would erase this winding. The projection rejects discontinuous input
+and ambiguous half-cell steps.
+
 ## JSON example
 
 This example assumes a bulk transition with registered atoms and a Phonopy
