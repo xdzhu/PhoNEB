@@ -7,8 +7,15 @@ from ase.units import GPa
 
 from ._geometry import _validate_chain_compatibility, deformation_from_cell
 from .core import VCNEB
-from .epitaxial_boundary import _plane_directions
-from .slab_boundary import _inplane_directions
+# Keep the original boundary constructors importable from phoneb.band.
+from .epitaxial_boundary import (
+    _plane_directions,
+    clamped_plane_vcneb_boundary as clamped_plane_vcneb_boundary,
+)
+from .slab_boundary import (
+    _inplane_directions,
+    symmetric_inplane_vcneb_boundary as symmetric_inplane_vcneb_boundary,
+)
 
 
 def cell_options(cell, fixed_axes=None, allow_tilt=False, pressure_gpa=0.0):

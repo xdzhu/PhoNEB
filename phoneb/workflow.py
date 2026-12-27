@@ -9,7 +9,7 @@ from pathlib import Path
 import numpy as np
 
 from .backends import _attach as attach
-from .band import PhoNEB
+from .band import CellBoundary as CellBoundary, PhoNEB
 from .config import PreparedRun, check_fresh_run, resolve_climb
 from .phonons import prepare_stages
 

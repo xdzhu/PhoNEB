@@ -17,6 +17,7 @@ from .path import interpolate, validate_path_geometry
 from .band import CellBoundary, cell_options
 from .epitaxial_boundary import _load_clamped_run_boundary, _validate_clamped_run_options
 from .optimizer_registry import get_optimizer_spec
+from .phonons import prepare_stages
 from .provenance import endpoint_structure_record
 
 
@@ -412,7 +413,7 @@ def prepare(config: RunConfig) -> PreparedRun:
     geometry = _path_geometry(images, config, config.cell_scale_A)
     phonons = None
     if config.release:
-        from .phonons import GammaModes, prepare_stages
+        from .phonons import GammaModes
 
         spec = config.release
         reference = read(spec["reference"])

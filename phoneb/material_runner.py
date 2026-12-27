@@ -24,7 +24,9 @@ from ase.io import read, write
 from .band import CellBoundary
 from .backends import attach_image_calculators, make_ase_calculator_factory
 from .calculator import validate_image_calculators
-from .core import VCNEB
+# Preserve the 0.1 runner's import paths alongside the shared execution code.
+from .core import VCNEB, run_vcneb as run_vcneb
+from .path import interpolate as interpolate, validate_path_geometry as validate_path_geometry
 from .provenance import endpoint_structure_record, validate_static_endpoint_identity
 from .periodic_path import validate_periodic_path_lift
 from .config import (
