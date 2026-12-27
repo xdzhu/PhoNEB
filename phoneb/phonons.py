@@ -176,6 +176,7 @@ class GammaModes:
         Adjacent frequencies within degeneracy_cm1 belong to the same group.
         The acoustic triplet is identified by overlap with rigid translations.
         Use the same tolerance when selecting modes in relax or release.
+        For a group tuple, read frequencies via frequencies_cm1[list(group)].
         """
         groups = _mode_groups(self, None, degeneracy_cm1)
         return tuple(tuple(indices) for name, indices in groups.items() if name != "acoustic")
@@ -190,7 +191,8 @@ class GammaModes:
         """
         if not isinstance(remove_translation, bool):
             raise ValueError("remove_translation must be a boolean")
-        displacements = _reference_displacements(images, reference, self)
+        # Registration and mass checks must see the same frames from iterimages().
+        displacements = _reference_displacements(tuple(images), reference, self)
         if remove_translation:
             drift = np.average(displacements, axis=1, weights=self.masses_amu)
             displacements = displacements - drift[:, None, :]

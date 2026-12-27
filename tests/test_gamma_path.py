@@ -22,6 +22,14 @@ def test_optical_groups_are_sorted_and_keep_whole_multiplets():
         replace(modes, eigenvectors=np.eye(6)).optical_groups()
 
 
+def test_projection_accepts_band_iterator():
+    reference, modes, images = example_inputs()
+    band = ph.PhoNEB(images, cell="fixed")
+    expected = modes.project_path(images, reference=reference)
+    actual = modes.project_path(band.iterimages(), reference=reference)
+    np.testing.assert_array_equal(actual, expected)
+
+
 def test_projection_preserves_winding_and_removes_mass_weighted_translation():
     ref = Atoms("HHe", masses=[1, 4], cell=[10, 8, 7], pbc=True,
                 scaled_positions=[[0.1, 0.2, 0.3], [0.4, 0.6, 0.5]])

@@ -1,4 +1,5 @@
 """User-facing preflight checks that must precede calculator construction."""
+from fractions import Fraction
 import json
 import sys
 from unittest.mock import Mock
@@ -65,6 +66,18 @@ def test_automatic_or_unchanged_mapping_is_quiet(tmp_path, monkeypatch, capsys, 
     assert not capsys.readouterr().err
 
 
+def test_long_mapping_preview_reports_truncation(tmp_path, monkeypatch, capsys):
+    path = _config(tmp_path)
+    atoms = Atoms("H6", positions=[[x, 2, 2] for x in (1, 2, 4, 7, 11, 16)],
+                  cell=[35]*3, pbc=True)
+    write(tmp_path / "a.traj", atoms)
+    write(tmp_path / "b.traj", atoms[::-1])
+    monkeypatch.setattr(sys, "argv", ["phoneb", "prepare", path])
+    assert cli.main() == 0
+    warning = capsys.readouterr().err
+    assert "6 atoms" in warning and "4->1, ..." in warning and "5->0" not in warning
+
+
 def test_check_after_mode_perturbation():
     a = Atoms("H2", positions=[[2, 2, 2], [4, 2, 2]], cell=[10]*3, pbc=True)
     b = a.copy()
@@ -81,6 +94,8 @@ def test_check_after_mode_perturbation():
     ({"optimizer": "mistyped"}, "unknown PhoNEB optimizer"),
     ({"maxstep": 0.05, "optimizer_kwargs": {"maxstep": 0.05}}, "maxstep"),
     *[({"maxstep": value}, "maxstep") for value in (None, True, 0, -1, np.inf, np.nan, "0.1")],
+    ({"maxstep": 10**400}, "maxstep"),
+    ({"maxstep": Fraction(1, 10**400)}, "maxstep"),
 ])
 def test_invalid_optimizer_options_have_no_side_effects(tmp_path, options, message):
     images = example_inputs()[2][::4]
@@ -116,3 +131,10 @@ def test_maxstep_matches_nested_option(optimizer):
     for a, b in zip(actual.images, expected.images):
         np.testing.assert_array_equal(a.positions, b.positions)
         np.testing.assert_array_equal(a.cell.array, b.cell.array)
+
+
+def test_real_step_is_passed_as_float():
+    result = ph.relax(example_inputs()[2][::4], cell="fixed", steps=1,
+                      calculator_factory=lambda *_: Pair(), maxstep=Fraction(1, 20))
+    assert type(result.optimizer.maxstep) is float
+    assert result.optimizer.maxstep == 0.05

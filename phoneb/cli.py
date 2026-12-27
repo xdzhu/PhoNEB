@@ -155,6 +155,8 @@ def _warn_if_remapped(run) -> None:
     changed = [(i, j) for i, j in enumerate(mapping) if i != j]
     if changed:
         preview = ", ".join(f"{i}->{j}" for i, j in changed[:5])
+        if len(changed) > 5:
+            preview += ", ..."
         print(
             f"Warning: requested identity mapping, but translation alignment reassigned "
             f"{len(changed)} atoms (initial->final, zero-based: {preview}). "

@@ -103,6 +103,13 @@ Each release stage gets a distinct parent, e.g. `stage_0`. Always specify
 `workdir` for file-based calculators. In-memory examples accept `None`
 as the directory. Each image needs a separate calculator.
 
+For two concurrent image evaluations, pass
+`image_executor=ph.ThreadedCalculatorExecutor(2)` to `relax` or `release`.
+For a fully fixed cell without stress, use
+`ph.ThreadedCalculatorExecutor(2, require_stress=False)`. Keep stress enabled
+when any lattice vector may move. Each external job still needs its own
+directory and allocated resources.
+
 ## Inspect and project a continuous path
 
 Use the registered reference and the same mass order as the phonon calculation.

@@ -92,7 +92,13 @@ def _prepare_optimizer(options):
         return
 
     step = options.pop("maxstep")
-    if isinstance(step, bool) or not isinstance(step, Real) or not 0 < step < np.inf:
+    if isinstance(step, bool) or not isinstance(step, Real):
+        raise ValueError("maxstep must be a real number")
+    try:
+        step = float(step)
+    except OverflowError as exc:
+        raise ValueError("maxstep exceeds the floating-point range") from exc
+    if not 0 < step < np.inf:
         raise ValueError("maxstep must be finite and positive")
     supplied = options.get("optimizer_kwargs")
     kwargs = {} if supplied is None else dict(supplied)
