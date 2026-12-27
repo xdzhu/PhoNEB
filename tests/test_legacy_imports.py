@@ -13,3 +13,12 @@ def test_legacy_modules_expose_the_same_objects():
     assert material_runner.interpolate is path.interpolate
     assert material_runner.validate_path_geometry is core.validate_path_geometry
     assert material_runner.run_vcneb is core.run_vcneb
+
+
+def test_analysis_uses_the_same_geometry_as_the_band():
+    from phoneb import analysis, continuous_projection, periodic_path
+
+    assert analysis.cell_matrix is core.cell_matrix
+    assert analysis.deformation_from_cell is core.deformation_from_cell
+    assert continuous_projection.deformation_from_cell is core.deformation_from_cell
+    assert periodic_path.validate_path_geometry is core.validate_path_geometry

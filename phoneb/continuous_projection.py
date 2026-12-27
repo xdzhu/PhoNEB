@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import numpy as np
 
-from .core import deformation_from_cell
+from ._geometry import deformation_from_cell
 from .periodic_path import validate_periodic_path_lift
 
 

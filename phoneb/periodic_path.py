@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import numpy as np
 
-from .core import validate_path_geometry
+from ._geometry import validate_path_geometry
 
 
 def minimum_image_path_lift(images):

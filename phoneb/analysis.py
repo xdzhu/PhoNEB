@@ -6,7 +6,7 @@ import numpy as np
 
 from ase import Atoms
 
-from .core import cell_matrix, deformation_from_cell
+from ._geometry import cell_matrix, deformation_from_cell
 
 
 def path_reaction_coordinate(
