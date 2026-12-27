@@ -60,10 +60,9 @@ def _read_snapshot(path, n_images, step, *, keep_results):
         if complete_steps == 0:
             raise ValueError(f"No complete {n_images}-image chain found in {path}")
         index = complete_steps + step if step < 0 else step
-        if not 0 <= index < complete_steps:
+        if index < 0 or index >= complete_steps:
             raise IndexError(f"Trajectory {path} has {complete_steps} complete chain snapshots; got step {step}")
-        start = index * n_images
-        snapshot = frames[start:start + n_images]
+        snapshot = frames[index * n_images : (index + 1) * n_images]
         chain = list(snapshot) if keep_results else [frame.copy() for frame in snapshot]
     _validate_chain_compatibility(chain)
     return chain

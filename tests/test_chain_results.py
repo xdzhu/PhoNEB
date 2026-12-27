@@ -66,3 +66,11 @@ def test_both_readers_agree_on_incomplete_chains_and_step_bounds(tmp_path):
         for step in (1, -2):
             with pytest.raises(IndexError, match="1 complete"):
                 reader(file, n_images=3, step=step)
+
+
+def test_non_integer_step_keeps_historical_slice_error(tmp_path):
+    file = tmp_path / "steps.traj"
+    write(file, _frames()[2])
+    for step in (0.5, np.nan):
+        with pytest.raises(TypeError):
+            path.read_chain_trajectory(file, n_images=3, step=step)
