@@ -573,8 +573,10 @@ def _prepare_execution(job, prepared, workdir):
         lift = validate_periodic_path_lift(run.images)
     options = _boundary_options(run)
     options["cell_scale"] = job.cell_scale
-    if prepared is None:
-        run.geometry = _path_geometry(run.images, settings, job.cell_scale)
+    if run.geometry is None:
+        # A caller may reuse an in-memory chain with different thresholds.
+        geometry = _path_geometry(run.images, settings, job.cell_scale)
+        run = replace(run, geometry=geometry)
     static = settings.endpoint_static_summary
     identity = _validate_static_endpoint_identity(static, run.images) if static is not None else None
     artifact = None

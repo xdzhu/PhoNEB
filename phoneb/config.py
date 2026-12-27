@@ -61,7 +61,7 @@ def _boolean(value: object, field_name: str) -> bool:
 
 
 def _validate_calculator(calculator):
-    if not isinstance(calculator, dict):
+    if not isinstance(calculator, Mapping):
         raise ValueError("calculator must be a mapping")
     extra_calculator = set(calculator) - {
         "kind", "symbol", "parameters", "command", "factory_kwargs"
@@ -270,6 +270,7 @@ class RunConfig:
     def validate_execution(self) -> None:
         """Only execution requires a runnable calculator specification."""
         calculator = self.calculator
+        _validate_calculator(calculator)
         kind = calculator.get("kind")
         symbol = calculator.get("symbol")
         if (kind not in {"ase_class", "factory"} or not isinstance(symbol, str)

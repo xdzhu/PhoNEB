@@ -7,7 +7,8 @@ from ase import Atoms
 from ase.io import write
 
 from phoneb import material_runner
-from phoneb.config import RunConfig, prepare
+from phoneb.config import PreparedRun, RunConfig, prepare
+from phoneb.demo import example_inputs
 
 
 def _config(tmp_path, **options):
@@ -73,3 +74,53 @@ def test_prepared_chain_keeps_its_parameters_and_honors_cli_actions(tmp_path):
     assert [row["index"] for row in summary["static_endpoints"]] == [2]
     assert not (workdir / "phoneb_summary.json").exists()
     assert not (workdir / "initial-phoneb.traj").exists()
+
+
+@pytest.mark.parametrize(("invalid", "message"), [
+    ({"unknown": True}, "unknown calculator field"),
+    ({"command": 123}, "calculator.command must be a string"),
+    ({"factory_kwargs": None}, "calculator.factory_kwargs must be a mapping"),
+])
+def test_direct_execution_validates_calculator_like_json(tmp_path, invalid, message):
+    calculator = {
+        "kind": "factory", "symbol": "phoneb.backends:make_ase_cp2k_factory",
+        "command": "cp2k_shell.psmp", **invalid,
+    }
+    with pytest.raises(ValueError, match=message):
+        _config(tmp_path, backend="cp2k", calculator=calculator)
+    config = RunConfig(
+        backend="cp2k", initial=tmp_path / "a.traj", final=tmp_path / "b.traj",
+        workdir=tmp_path / "run", calculator=calculator,
+    )
+    with pytest.raises(ValueError, match=message):
+        config.validate_execution()
+
+
+def test_in_memory_preflight_rechecks_geometry_when_threshold_changes(tmp_path):
+    _, _, images = example_inputs()
+    run = PreparedRun.from_images(images[::4], cell="fixed")
+    args = _advanced(tmp_path, "--cell", "fixed", "--n-images", "3", "--validate-only")
+    material_runner.execute(args, prepared=run)
+    report = tmp_path / "advanced" / "phoneb_run_preflight.json"
+    assert json.loads(report.read_text(encoding="utf-8"))["initial_path_geometry"]["valid"]
+    assert all(image.calc is None for image in run.images)
+
+    args.minimum_endpoint_separation = 10.0
+    with pytest.raises(ValueError, match="endpoint extended-coordinate separation"):
+        material_runner.execute(args, prepared=run)
+
+
+def test_in_memory_invalid_chain_stops_before_loading_a_calculator(tmp_path):
+    _, _, images = example_inputs()
+    run = PreparedRun.from_images(images[::4], cell="fixed")
+    args = _advanced(
+        tmp_path, "--cell", "fixed", "--n-images", "3", "--calculator", "phoneb.demo:Pair",
+        "--minimum-endpoint-separation", "10",
+    )
+
+    def unexpected_loader(symbol):
+        pytest.fail(f"loaded {symbol} before checking path geometry")
+
+    with pytest.raises(ValueError, match="endpoint extended-coordinate separation"):
+        material_runner.execute(args, prepared=run, symbol_loader=unexpected_loader)
+    assert not (tmp_path / "advanced" / "phoneb_run_preflight.json").exists()
