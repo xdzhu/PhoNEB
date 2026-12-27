@@ -6,8 +6,8 @@ import numpy as np
 from ase.units import GPa
 
 from .core import VCNEB, deformation_from_cell
-from .epitaxial_boundary import clamped_plane_vcneb_boundary
-from .slab_boundary import symmetric_inplane_vcneb_boundary
+from .epitaxial_boundary import _plane_directions
+from .slab_boundary import _inplane_directions
 
 
 def cell_options(cell, fixed_axes=None, allow_tilt=False, pressure_gpa=0.0):
@@ -59,16 +59,13 @@ class CellBoundary:
             frame = np.column_stack([x, np.cross(z, x), z])
             if not np.allclose(h[:2] @ z, 0, atol=1e-10):
                 raise ValueError('fixed_axes="c" requires c perpendicular to the ab plane')
-            # Extract only the cell block. A one-atom template avoids a dense
-            # 3N identity when a small phonon basis will be supplied.
-            _, template = symmetric_inplane_vcneb_boundary(1, h @ frame)
+            local = _inplane_directions(h @ frame)
             directions = np.column_stack([
-                (frame @ col.reshape(3, 3) @ frame.T).ravel()
-                for col in template[-9:, -3:].T
+                (frame @ col.reshape(3, 3) @ frame.T).ravel() for col in local.T
             ])
         elif fixed_axes == "ab":
-            plane = clamped_plane_vcneb_boundary(1, h, allow_tilt=allow_tilt)
-            directions = plane.mode_basis[-9:, -plane.cell_dofs:]
+            _, _, directions = _plane_directions(h, allow_tilt)
+            directions.flags.writeable = False
         else:
             directions = np.eye(9) if cell == "unfixed" else np.empty((9, 0))
         boundary = cls(cell, fixed_axes, allow_tilt, h, directions)

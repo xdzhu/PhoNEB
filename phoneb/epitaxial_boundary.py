@@ -111,6 +111,16 @@ class ClampedPlaneBoundary:
         }
 
 
+def _plane_directions(reference_cell, allow_tilt):
+    """Return the validated substrate, its normal and the open cell directions."""
+    cell = _cell(reference_cell, "reference_cell")
+    normal = np.cross(cell[0], cell[1])
+    normal /= np.linalg.norm(normal)
+    directions = np.eye(3) if allow_tilt else normal.reshape(1, 3)
+    basis = np.column_stack([np.outer(v, normal).ravel() for v in directions])
+    return cell, normal, basis
+
+
 def clamped_plane_vcneb_boundary(
     n_atoms: int, reference_cell: np.ndarray, *, allow_tilt: bool,
 ) -> ClampedPlaneBoundary:
@@ -125,15 +135,11 @@ def clamped_plane_vcneb_boundary(
         raise ValueError("n_atoms must be a positive integer")
     if not isinstance(allow_tilt, bool):
         raise ValueError("allow_tilt must be an explicit boolean")
-    cell = _cell(reference_cell, "reference_cell")
-    normal = np.cross(cell[0], cell[1])
-    normal /= np.linalg.norm(normal)
-    directions = np.eye(3) if allow_tilt else normal.reshape(1, 3)
+    cell, normal, directions = _plane_directions(reference_cell, allow_tilt)
     atomic_count = 3 * int(n_atoms)
-    basis = np.zeros((atomic_count + 9, atomic_count + len(directions)))
+    basis = np.zeros((atomic_count + 9, atomic_count + directions.shape[1]))
     basis[:atomic_count, :atomic_count] = np.eye(atomic_count)
-    for index, direction in enumerate(directions):
-        basis[atomic_count:, atomic_count + index] = np.outer(direction, normal).reshape(-1)
+    basis[atomic_count:, atomic_count:] = directions
     mask = np.ones((3, 3))
     for array in (cell, normal, basis, mask):
         array.flags.writeable = False

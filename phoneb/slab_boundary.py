@@ -13,6 +13,26 @@ from __future__ import annotations
 import numpy as np
 
 
+def _inplane_directions(reference_cell: np.ndarray) -> np.ndarray:
+    """Two stretches and one symmetric shear in the slab's local xy frame."""
+    cell = np.asarray(reference_cell, dtype=float)
+    if cell.shape != (3, 3) or not np.all(np.isfinite(cell)):
+        raise ValueError("reference_cell must be a finite 3x3 matrix")
+    if np.linalg.det(cell) <= 0:
+        raise ValueError("reference_cell must have positive volume")
+    scale = float(np.max(np.abs(cell)))
+    if not np.allclose(cell[:2, 2], 0.0, rtol=0.0, atol=1e-10 * scale) or not np.allclose(
+        cell[2, :2], 0.0, rtol=0.0, atol=1e-10 * scale,
+    ):
+        raise ValueError("reference_cell must have an xy plane and a z-directed vacuum vector")
+
+    basis = np.zeros((9, 3))
+    basis[0, 0] = 1.0  # F_xx
+    basis[4, 1] = 1.0  # F_yy
+    basis[[1, 3], 2] = 1.0 / np.sqrt(2.0)  # F_xy = F_yx
+    return basis
+
+
 def symmetric_inplane_vcneb_boundary(
     n_atoms: int, reference_cell: np.ndarray,
 ) -> tuple[np.ndarray, np.ndarray]:
@@ -26,26 +46,13 @@ def symmetric_inplane_vcneb_boundary(
 
     if isinstance(n_atoms, bool) or not isinstance(n_atoms, (int, np.integer)) or n_atoms < 1:
         raise ValueError("n_atoms must be a positive integer")
-    cell = np.asarray(reference_cell, dtype=float)
-    if cell.shape != (3, 3) or not np.all(np.isfinite(cell)):
-        raise ValueError("reference_cell must be a finite 3x3 matrix")
-    if np.linalg.det(cell) <= 0:
-        raise ValueError("reference_cell must have positive volume")
-    scale = float(np.max(np.abs(cell)))
-    if not np.allclose(cell[:2, 2], 0.0, rtol=0.0, atol=1e-10 * scale) or not np.allclose(
-        cell[2, :2], 0.0, rtol=0.0, atol=1e-10 * scale,
-    ):
-        raise ValueError("reference_cell must have an xy plane and a z-directed vacuum vector")
-
+    directions = _inplane_directions(reference_cell)
     mask = np.zeros((3, 3), dtype=float)
     mask[:2, :2] = 1.0
     atomic_count = 3 * int(n_atoms)
     basis = np.zeros((atomic_count + 9, atomic_count + 3), dtype=float)
     basis[:atomic_count, :atomic_count] = np.eye(atomic_count)
-    basis[atomic_count + 0, atomic_count + 0] = 1.0  # F_xx
-    basis[atomic_count + 4, atomic_count + 1] = 1.0  # F_yy
-    basis[atomic_count + 1, atomic_count + 2] = 1.0 / np.sqrt(2.0)  # F_xy
-    basis[atomic_count + 3, atomic_count + 2] = 1.0 / np.sqrt(2.0)  # F_yx
+    basis[atomic_count:, atomic_count:] = directions
     mask.flags.writeable = False
     basis.flags.writeable = False
     return mask, basis
