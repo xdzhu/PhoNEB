@@ -11,7 +11,7 @@ controller; only interior images are sent to the threaded executor.
 from __future__ import annotations
 
 import argparse
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import hashlib
 import importlib
 import json
@@ -49,12 +49,16 @@ def _load_symbol(spec: str):
         raise ValueError(f"cannot load calculator.symbol {spec!r}: {exc}") from exc
 
 
-def _json_object(value: str | None, *, inline: bool = False) -> dict:
-    if value is None:
+def _json_object(path, inline):
+    if inline is not None:
+        source, text = "inline JSON", inline
+    elif path is not None:
+        source, text = path, Path(path).read_text(encoding="utf-8")
+    else:
         return {}
-    payload = json.loads(value if inline else Path(value).read_text(encoding="utf-8"))
+    payload = json.loads(text)
     if not isinstance(payload, dict):
-        raise ValueError(f"JSON object expected in {value if not inline else 'inline JSON'}")
+        raise ValueError(f"JSON object expected in {source}")
     return payload
 
 
@@ -205,16 +209,14 @@ def main(argv: list[str] | None = None, *, symbol_loader=None) -> None:
 
 @dataclass(frozen=True)
 class _Execution:
-    """Resolved runtime options whose names or defaults differ between the two CLIs."""
+    """Normalize CLI aliases once and keep common settings at their source."""
+    settings: RunConfig | argparse.Namespace
     calculator: str | None
     factory: str | None
     command: str | None
     backend_label: str | None
     config_source: Path | str | None
     summary_format: str
-    optimizer: str
-    image_workers: int
-    image_retries: int
     cell_scale: float | None
     fmax: float
     climb: bool
@@ -222,17 +224,26 @@ class _Execution:
     resume_snapshot: str | None = None
     initial_chain: str | None = None
     validate_only: bool = False
+    static_endpoints: str | None = None
+
+    @property
+    def optimizer(self):
+        return self.settings.optimizer
+
+    @property
+    def image_workers(self):
+        return self.settings.image_workers
 
     @classmethod
     def from_cli(cls, args):
         return cls(
-            calculator=args.calculator, factory=args.factory, command=args.command,
+            settings=args, calculator=args.calculator, factory=args.factory, command=args.command,
             backend_label=args.backend_label, config_source=args.config_source,
-            summary_format=args.summary_format, optimizer=args.optimizer,
-            image_workers=args.image_workers, image_retries=args.image_retries,
+            summary_format=args.summary_format,
             cell_scale=args.cell_scale, fmax=args.fmax, climb=_climb_enabled(args),
             align_cells=not args.no_align_cells, resume_snapshot=args.resume_snapshot,
             initial_chain=args.initial_chain, validate_only=args.validate_only,
+            static_endpoints=args.static_endpoints if args.static_only else None,
         )
 
 
@@ -241,43 +252,40 @@ def execute_config(prepared: PreparedRun, *, source: Path, full_summary=False):
     config = prepared.config
     calc = config.calculator
     runtime = _Execution(
+        settings=config,
         calculator=calc["symbol"] if calc["kind"] == "ase_class" else None,
         factory=calc["symbol"] if calc["kind"] == "factory" else None,
         command=calc.get("command") or None, backend_label=config.backend,
         config_source=source, summary_format="json" if full_summary else "brief",
-        optimizer=config.optimizer, image_workers=config.image_workers,
-        image_retries=config.image_retries, cell_scale=config.cell_scale_A,
+        cell_scale=config.cell_scale_A,
         fmax=config.fmax_ev_per_angstrom, climb=config.climb, align_cells=config.align_cells,
     )
     return execute(runtime, prepared=prepared)
 
 
-def _image_factory(args, parameters, factory_kwargs, load_symbol):
-    if args.factory:
-        builder = load_symbol(args.factory)
+def _image_factory(job, parameters, factory_kwargs, load_symbol):
+    if job.factory:
+        builder = load_symbol(job.factory)
         runtime_factory_kwargs = dict(factory_kwargs)
         runtime_factory_kwargs["parameters"] = parameters
-        if args.command is not None:
-            runtime_factory_kwargs["command"] = args.command
+        if job.command is not None:
+            runtime_factory_kwargs["command"] = job.command
         return builder(**runtime_factory_kwargs)
-    calculator = load_symbol(args.calculator)
-    return make_ase_calculator_factory(calculator, parameters=parameters, command=args.command)
+    calculator = load_symbol(job.calculator)
+    return make_ase_calculator_factory(calculator, parameters=parameters, command=job.command)
 
 
-def _executor(args, workdir, metadata):
-    if not args.image_workers:
+def _executor(job, workdir, parameters, factory_kwargs, require_stress):
+    if not job.image_workers:
         return None
-    parameters = metadata["calculator_parameters"]
-    factory_kwargs = metadata["factory_kwargs"]
-    require_stress = metadata["requires_stress"]
-    cache_namespace = {"calculator": args.calculator, "factory": args.factory,
+    cache_namespace = {"calculator": job.calculator, "factory": job.factory,
                        "parameters": parameters, "factory_kwargs": factory_kwargs,
-                       "command": args.command, "backend_label": args.backend_label}
+                       "command": job.command, "backend_label": job.backend_label}
     if not require_stress:
         cache_namespace["cell_mode"] = "fixed"
     return ThreadedCalculatorExecutor(
-        args.image_workers,
-        max_retries=args.image_retries,
+        job.image_workers,
+        max_retries=job.settings.image_retries,
         manifest_path=workdir / "image_worker_manifest.jsonl",
         cache_dir=workdir / "image_cache",
         cache_namespace=json.dumps(cache_namespace, sort_keys=True),
@@ -285,44 +293,42 @@ def _executor(args, workdir, metadata):
     )
 
 
-def _run_release(prepared, args, factory, metadata):
-    config = prepared.config
-    spec = config.release
-    workdir = config.workdir
+def _run_release(prepared, job, factory, executor, metadata):
+    settings = job.settings
+    spec = prepared.config.release
+    workdir = prepared.config.workdir
     reference, stages = prepared.phonons
-    executor = _executor(args, workdir, metadata)
 
     def validate(images):
         prepared.boundary.validate(images)
-        _path_geometry(images, config, args.cell_scale)
+        _path_geometry(images, settings, job.cell_scale)
 
     records, bands = execute_stages(
         prepared.images, reference, stages, prepared.boundary,
-        calculator_factory=factory, workdir=workdir, k=config.k, pressure_gpa=config.pressure_gpa,
-        cell_scale=args.cell_scale, fmax=args.fmax, steps=config.steps,
+        calculator_factory=factory, workdir=workdir, k=settings.k, pressure_gpa=settings.pressure_gpa,
+        cell_scale=job.cell_scale, fmax=job.fmax, steps=settings.steps,
         pre_fmax=spec.get("pre_fmax", .1), pre_steps=spec.get("pre_steps", 50),
-        maxstep=config.maxstep or .05, image_executor=executor, validate_geometry=validate,
+        maxstep=settings.maxstep or .05, image_executor=executor, validate_geometry=validate,
     )
     result = Result.from_stages(records, bands)
     last = result.stages[-1]
     metadata.update(
-        status="converged", converged=result.converged, stages=records, release=spec,
-        calculator_validation="per_stage", endpoint_evaluation_policy="fixed_per_stage",
+        status="converged", converged=result.converged, stages=records,
+        calculator_validation="per_stage",
         barrier_enthalpy_eV=result.barrier_eV, climbing_image_active_final=result.climb_active,
         reaction_enthalpy_eV=result.reaction_eV,
         final_max_generalized_force_eV_per_A=last["ci_fmax_eV_A"],
         image_enthalpies_eV=last["enthalpies_eV"],
     )
-    _write_summary(workdir, args, metadata)
     return metadata
 
 
-def _static_endpoints(args, images, workdir, metadata, require_stress):
+def _static_endpoints(selection, images, workdir, metadata, require_stress):
     endpoint_indices = {
         "both": (0, len(images) - 1),
         "initial": (0,),
         "final": (len(images) - 1,),
-    }[args.static_endpoints]
+    }[selection]
     endpoint_results = []
     for index in endpoint_indices:
         image = images[index]
@@ -360,7 +366,9 @@ def _static_endpoints(args, images, workdir, metadata, require_stress):
     print(json.dumps(static_summary, indent=2, sort_keys=True))
 
 
-def _project_artifact(args, workdir, images, cell_mask):
+def _project_artifact(args, workdir, run, options):
+    images = run.images
+    cell_mask = options["cell_mask"]
     artifact_path = Path(args.subspace_artifact).resolve()
     artifact_sha256 = hashlib.sha256(artifact_path.read_bytes()).hexdigest()
     if args.subspace_artifact_sha256 is not None and (
@@ -394,9 +402,10 @@ def _project_artifact(args, workdir, images, cell_mask):
         if raw_path.exists():
             raise FileExistsError(f"refusing to replace raw initial chain: {raw_path}")
         write(raw_path, unprojected)
-    images = projected
-    geometry = _path_geometry(images, args, mode_scale)
-    subspace_record = {
+    geometry = _path_geometry(projected, args, mode_scale)
+    projected_run = replace(run, images=projected, geometry=geometry)
+    options.update(mode_basis=mode_basis, constraint_mode="subspace", cell_scale=mode_scale)
+    return projected_run, {
         "artifact": str(artifact_path),
         "artifact_sha256": artifact_sha256,
         "artifact_sha256_pinned": args.subspace_artifact_sha256 is not None,
@@ -407,65 +416,60 @@ def _project_artifact(args, workdir, images, cell_mask):
         "initial_projection_displacements_vcneb_A": displacements,
         "source_sha256": artifact["source_sha256"],
     }
-    return images, mode_basis, mode_scale, geometry, subspace_record
 
 
-def _metadata(args, settings, run, parameters, factory_kwargs, mode_scale,
-              cell_mask, require_stress, endpoint_gate, periodic_lift_gate, subspace_record):
+def _metadata(job, run, options, parameters, factory_kwargs, require_stress, checks):
+    settings = job.settings
+    cell_mask = options["cell_mask"]
     boundary_record = run.boundary_record
     images = run.images
     cell_mode = "fixed" if settings.cell == "fixed" else "full"
-    config_source = None if args.config_source is None else Path(args.config_source).resolve()
+    config_source = None if job.config_source is None else Path(job.config_source).resolve()
     return {
         "status": "preflight",
         "driver": "phoneb.material_runner",
-        "calculator": args.calculator,
-        "factory": args.factory,
+        "calculator": job.calculator,
+        "factory": job.factory,
         "calculator_parameters": parameters,
         "factory_kwargs": factory_kwargs,
-        "backend_label": args.backend_label,
+        "backend_label": job.backend_label,
         "config_source": None if config_source is None else str(config_source),
         "config_source_sha256": None if config_source is None else hashlib.sha256(
             config_source.read_bytes()
         ).hexdigest(),
-        "resume_snapshot": args.resume_snapshot,
-        "initial_chain": args.initial_chain,
+        "resume_snapshot": job.resume_snapshot,
+        "initial_chain": job.initial_chain,
         "n_images": settings.n_images,
         "n_interior_images": settings.n_images - 2,
         "external_pressure_gpa": settings.pressure_gpa,
         "cell_mode": "partial" if settings.fixed_axes else cell_mode,
         "cell": boundary_record.get("cell", "fixed"),
-        "fixed_axes": "ab" if boundary_record.get("kind") == "clamped_plane" else boundary_record["fixed_axes"],
+        "fixed_axes": boundary_record.get("fixed_axes", "ab"),
         "mechanical_boundary": boundary_record,
-        "cell_scale_A": mode_scale,
+        "cell_scale_A": options["cell_scale"],
         "cell_mask": None if cell_mask is None else cell_mask.tolist(),
         "requires_stress": require_stress,
-        "fmax_target_eV_per_A": args.fmax,
-        "climbing_image_requested": args.climb,
+        "fmax_target_eV_per_A": job.fmax,
+        "climbing_image_requested": job.climb,
         "climb_after_steps": settings.climb_after,
         "candidate_step_retries": settings.candidate_step_retries,
         "maximum_cell_step": settings.maximum_cell_step,
         "endpoint_evaluation_policy": "fixed_cached_once",
         "cell_interpolation": settings.cell_interpolation,
         "mapping": settings.mapping,
-        "align_cells": args.align_cells,
+        "align_cells": job.align_cells,
         "align_translation": settings.align_translation,
         "endpoint_structures": {
             "initial": endpoint_structure_record(images[0]),
             "final": endpoint_structure_record(images[-1]),
         },
-        "endpoint_static_identity_gate": endpoint_gate,
-        "initial_path_geometry": run.geometry,
-        "periodic_path_lift_gate": periodic_lift_gate,
-        "mode_subspace": subspace_record,
-        "calculator_validation": "not_instantiated_validate_only" if args.validate_only else "factory_configuration_only",
+        **checks,
+        "calculator_validation": "not_instantiated_validate_only" if job.validate_only else "factory_configuration_only",
         "calculator_reports": [],
     }
 
 
 def _validate_advanced(args):
-    if args.n_images < 3 or args.image_workers < 0 or args.image_retries < 0:
-        raise ValueError("n_images must be >=3 and worker/retry counts non-negative")
     if args.subspace_artifact_sha256 is not None and args.subspace_artifact is None:
         raise ValueError("--subspace-artifact-sha256 requires --subspace-artifact")
     if args.subspace_artifact is not None and not args.validate_only and args.subspace_artifact_sha256 is None:
@@ -489,10 +493,8 @@ def _validate_advanced(args):
     return allow_tilt
 
 
-def _prepare_advanced(args, workdir):
+def _prepare_advanced(args, workdir, allow_tilt):
     """Load an interpolated, seeded or resumed chain without creating calculators."""
-    allow_tilt = _validate_advanced(args)
-    check_fresh_run(workdir)
     initial, final = read(args.initial), read(args.final)
     boundary, boundary_record = _endpoint_boundary(
         initial, final, args, allow_tilt=allow_tilt, cell_scale=args.cell_scale,
@@ -513,12 +515,10 @@ def _prepare_advanced(args, workdir):
         ):
             if expected["sha256"] != actual["sha256"]:
                 raise ValueError(f"supplied chain {label} endpoint does not match the requested endpoint")
-    lift = validate_periodic_path_lift(images) if args.require_continuous_periodic_lift else None
-    run = PreparedRun(
+    return PreparedRun(
         config=None, report_path=None, initial=initial, final=final, images=images,
         boundary=boundary, boundary_record=boundary_record, geometry=None,
     )
-    return run, lift
 
 
 def _boundary_options(run):
@@ -543,9 +543,6 @@ def _save_initial_chain(workdir, images):
 
 
 def _write_preflight(workdir, run, metadata):
-    if run.phonons:
-        metadata["release"] = run.config.release
-        metadata["endpoint_evaluation_policy"] = "fixed_per_stage"
     preflight_path = workdir / "phoneb_run_preflight.json"
     if preflight_path.exists():
         previous = json.loads(preflight_path.read_text(encoding="utf-8"))
@@ -557,62 +554,96 @@ def _write_preflight(workdir, run, metadata):
     )
 
 
+def _prepare_execution(job, prepared, workdir):
+    """Check the raw path first. Only an explicit artifact may project a seed."""
+    settings = job.settings
+    advanced = not isinstance(settings, RunConfig)
+    allow_tilt = _validate_advanced(settings) if advanced else None
+    check_fresh_run(workdir)
+    if prepared is None:
+        run = _prepare_advanced(settings, workdir, allow_tilt)
+    else:
+        workdir.mkdir(parents=True, exist_ok=True)
+        run = prepared
+
+    lift = None
+    if advanced and settings.require_continuous_periodic_lift:
+        lift = validate_periodic_path_lift(run.images)
+    options = _boundary_options(run)
+    options["cell_scale"] = job.cell_scale
+    if prepared is None:
+        run.geometry = _path_geometry(run.images, settings, job.cell_scale)
+    static = settings.endpoint_static_summary
+    identity = _validate_static_endpoint_identity(static, run.images) if static is not None else None
+    artifact = None
+    if advanced and settings.subspace_artifact is not None:
+        run, artifact = _project_artifact(settings, workdir, run, options)
+    if prepared is None:
+        _save_initial_chain(workdir, run.images)
+
+    checks = {
+        "endpoint_static_identity_gate": identity,
+        "initial_path_geometry": run.geometry,
+        "periodic_path_lift_gate": lift,
+        "mode_subspace": artifact,
+    }
+    return run, options, checks
+
+
+def _calculator_inputs(settings):
+    if isinstance(settings, RunConfig):
+        calc = settings.calculator
+        return calc.get("parameters", {}), calc.get("factory_kwargs", {})
+    return (
+        _json_object(settings.parameters, settings.parameters_json),
+        _json_object(settings.factory_kwargs, settings.factory_kwargs_json),
+    )
+
+
 def execute(args, *, prepared=None, symbol_loader=None):
     """Run a reviewed config or an advanced command through one preflight and solver."""
-    advanced = prepared is None
-    settings = args if advanced else prepared.config
-    runtime = args if isinstance(args, _Execution) else _Execution.from_cli(args)
-    if not runtime.validate_only and runtime.calculator is None and runtime.factory is None:
+    job = args if isinstance(args, _Execution) else _Execution.from_cli(args)
+    settings = job.settings
+    if settings.n_images < 3 or settings.image_workers < 0 or settings.image_retries < 0:
+        raise ValueError("n_images must be >=3 and worker/retry counts non-negative")
+    if not job.validate_only and job.calculator is None and job.factory is None:
         raise ValueError("a calculator or factory is required unless --validate-only is set")
     workdir = Path(settings.workdir).resolve()
-    if advanced:
-        run, periodic_lift_gate = _prepare_advanced(args, workdir)
-    else:
-        check_fresh_run(workdir)
-        workdir.mkdir(parents=True, exist_ok=True)
-        run, periodic_lift_gate = prepared, None
-
-    images = run.images
-    options = _boundary_options(run)
-    cell_mask = options["cell_mask"]
-    require_stress = cell_mask is None or bool(np.any(cell_mask))
-    if advanced:
-        run.geometry = _path_geometry(images, args, args.cell_scale)
-    static = settings.endpoint_static_summary
-    endpoint_gate = _validate_static_endpoint_identity(static, images) if static is not None else None
-    mode_basis = options.get("mode_basis")
-    mode_scale = runtime.cell_scale
-    subspace_record = None
-    if advanced:
-        if args.subspace_artifact is not None:
-            images, mode_basis, mode_scale, run.geometry, subspace_record = _project_artifact(
-                args, workdir, images, cell_mask)
-            run.images = images
-        _save_initial_chain(workdir, images)
-        parameters = (_json_object(args.parameters_json, inline=True)
-                      if args.parameters_json is not None else _json_object(args.parameters))
-        factory_kwargs = (_json_object(args.factory_kwargs_json, inline=True)
-                          if args.factory_kwargs_json is not None else _json_object(args.factory_kwargs))
-    else:
-        parameters = settings.calculator.get("parameters", {})
-        factory_kwargs = settings.calculator.get("factory_kwargs", {})
-
-    metadata = _metadata(runtime, settings, run, parameters, factory_kwargs, mode_scale,
-                         cell_mask, require_stress, endpoint_gate, periodic_lift_gate, subspace_record)
+    run, options, checks = _prepare_execution(job, prepared, workdir)
+    mask = options["cell_mask"]
+    require_stress = mask is None or bool(np.any(mask))
+    # A prebuilt chain supplies calculator parameters even with advanced CLI flags.
+    parameters, factory_kwargs = _calculator_inputs(run.config or settings)
+    metadata = _metadata(job, run, options, parameters, factory_kwargs, require_stress, checks)
+    if run.phonons:
+        metadata.update(release=run.config.release, endpoint_evaluation_policy="fixed_per_stage")
     _write_preflight(workdir, run, metadata)
-    if runtime.validate_only:
+    if job.validate_only:
         print(f"[OK] PhoNEB preflight passed: {workdir / 'phoneb_run_preflight.json'}")
         return
 
     load_symbol = _load_symbol if symbol_loader is None else symbol_loader
-    factory = _image_factory(runtime, parameters, factory_kwargs, load_symbol)
-    if run.phonons:
-        return _run_release(run, runtime, factory, metadata)
+    factory = _image_factory(job, parameters, factory_kwargs, load_symbol)
+    if not run.phonons:
+        _attach_calculators(run, workdir, factory, require_stress, metadata)
+        if job.static_endpoints is not None:
+            return _static_endpoints(job.static_endpoints, run.images, workdir, metadata, require_stress)
 
+    output_dir = run.config.workdir if run.phonons else workdir
+    executor = _executor(job, output_dir, parameters, factory_kwargs, require_stress)
+    if run.phonons:
+        summary = _run_release(run, job, factory, executor, metadata)
+    else:
+        summary = _run_band(run, job, workdir, options, executor, metadata)
+    _write_summary(output_dir, job, summary)
+    return summary
+
+
+def _attach_calculators(run, workdir, factory, require_stress, metadata):
     # Constructors such as CP2K may launch a process. Never instantiate during preflight.
-    attach_image_calculators(images, workdir=workdir, factory=factory)
+    attach_image_calculators(run.images, workdir=workdir, factory=factory)
     reports = validate_image_calculators(
-        images,
+        run.images,
         require_stress=require_stress,
         require_variable_cell=require_stress,
         require_directory=True,
@@ -622,39 +653,32 @@ def execute(args, *, prepared=None, symbol_loader=None):
     metadata["calculator_reports"] = [report.to_dict() for report in reports]
     _write_preflight(workdir, run, metadata)
 
-    if advanced and args.static_only:
-        return _static_endpoints(args, images, workdir, metadata, require_stress)
 
-    return _run_band(run, runtime, settings, workdir, metadata, options, mode_basis)
+def _run_band(run, job, workdir, options, executor, metadata):
+    settings = job.settings
+    check_boundary = options.get("candidate_validator")
+    if check_boundary is not None:
+        cell_scale = options["cell_scale"]
 
+        def validate(candidates):
+            check_boundary(candidates)
+            _path_geometry(candidates, settings, cell_scale)
 
-def _run_band(run, args, settings, workdir, metadata, boundary_kwargs, mode_basis):
-    executor = _executor(args, workdir, metadata)
-    mode_scale = metadata["cell_scale_A"]
-    candidate_validator = None
-    if "candidate_validator" in boundary_kwargs:
-        def candidate_validator(candidates):
-            boundary_kwargs["candidate_validator"](candidates)
-            _path_geometry(candidates, settings, mode_scale)
+        options["candidate_validator"] = validate
 
     result, reached, final_force = _solve(
-        run,
+        run, **options,
         use_optimizer_energies=True,
         pressure_gpa=settings.pressure_gpa,
-        cell_mask=boundary_kwargs["cell_mask"],
-        cell_scale=mode_scale,
         k=settings.k,
-        climb=args.climb,
+        climb=job.climb,
         climb_after=settings.climb_after,
-        mode_basis=mode_basis,
-        constraint_mode="subspace" if mode_basis is not None else None,
-        candidate_validator=candidate_validator,
         image_executor=executor,
-        optimizer=args.optimizer,
+        optimizer=job.optimizer,
         optimizer_kwargs={} if settings.maxstep is None else {"maxstep": settings.maxstep},
         candidate_step_retries=settings.candidate_step_retries,
         maximum_cell_step=settings.maximum_cell_step,
-        fmax=args.fmax,
+        fmax=job.fmax,
         steps=settings.steps,
         logfile=workdir / "phoneb.opt.log",
         trajectory=workdir / "phoneb.traj",
@@ -665,7 +689,7 @@ def _run_band(run, args, settings, workdir, metadata, boundary_kwargs, mode_basi
     chain = result.band
     converged = result.converged
     status = "converged" if converged else ("ci_not_activated" if reached else "max_steps_reached")
-    summary = {
+    return {
         **metadata,
         "status": status,
         "converged": converged,
@@ -678,15 +702,13 @@ def _run_band(run, args, settings, workdir, metadata, boundary_kwargs, mode_basi
         "path_diagnostics": chain.path_diagnostics(),
         "saddle_diagnostics": chain.saddle_diagnostics(),
     }
-    _write_summary(workdir, args, summary)
-    return summary
 
 
-def _write_summary(workdir, args, summary):
+def _write_summary(workdir, job, summary):
     (workdir / "phoneb_summary.json").write_text(
         json.dumps(summary, indent=2, sort_keys=True) + "\n", encoding="utf-8"
     )
-    if args.summary_format == "brief":
+    if job.summary_format == "brief":
         for row in summary.get("stages", ()):
             selection = "all" if row["selected"] is None else row["selected"]
             print(f"modes={selection}  barrier={row['forward_eV']:.6f} eV")
