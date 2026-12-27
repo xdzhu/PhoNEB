@@ -211,8 +211,10 @@ def main(argv: list[str] | None = None, *, symbol_loader=None) -> None:
 
 @dataclass(frozen=True)
 class _Execution:
-    """Normalize CLI aliases once and keep common settings at their source."""
+    """Options shared by both dispatchers, including the legacy launch fields."""
     settings: RunConfig | argparse.Namespace
+    optimizer: str
+    image_workers: int
     calculator: str | None
     factory: str | None
     command: str | None
@@ -228,18 +230,11 @@ class _Execution:
     validate_only: bool = False
     static_endpoints: str | None = None
 
-    @property
-    def optimizer(self):
-        return self.settings.optimizer
-
-    @property
-    def image_workers(self):
-        return self.settings.image_workers
-
     @classmethod
     def from_cli(cls, args):
         return cls(
-            settings=args, calculator=args.calculator, factory=args.factory, command=args.command,
+            settings=args, optimizer=args.optimizer, image_workers=args.image_workers,
+            calculator=args.calculator, factory=args.factory, command=args.command,
             backend_label=args.backend_label, config_source=args.config_source,
             summary_format=args.summary_format,
             cell_scale=args.cell_scale, fmax=args.fmax, climb=_climb_enabled(args),
@@ -254,7 +249,7 @@ def execute_config(prepared: PreparedRun, *, source: Path, full_summary=False):
     config = prepared.config
     calc = config.calculator
     runtime = _Execution(
-        settings=config,
+        settings=config, optimizer=config.optimizer, image_workers=config.image_workers,
         calculator=calc["symbol"] if calc["kind"] == "ase_class" else None,
         factory=calc["symbol"] if calc["kind"] == "factory" else None,
         command=calc.get("command") or None, backend_label=config.backend,
@@ -427,7 +422,7 @@ def _metadata(job, run, options, parameters, factory_kwargs, require_stress, che
     images = run.images
     cell_mode = "fixed" if settings.cell == "fixed" else "full"
     config_source = None if job.config_source is None else Path(job.config_source).resolve()
-    return {
+    metadata = {
         "status": "preflight",
         "driver": "phoneb.material_runner",
         "calculator": job.calculator,
@@ -469,6 +464,9 @@ def _metadata(job, run, options, parameters, factory_kwargs, require_stress, che
         "calculator_validation": "not_instantiated_validate_only" if job.validate_only else "factory_configuration_only",
         "calculator_reports": [],
     }
+    if run.phonons:
+        metadata.update(release=run.config.release, endpoint_evaluation_policy="fixed_per_stage")
+    return metadata
 
 
 def _validate_advanced(args):
@@ -608,7 +606,7 @@ def execute(args, *, prepared=None, symbol_loader=None):
     """Run a reviewed config or an advanced command through one preflight and solver."""
     job = args if isinstance(args, _Execution) else _Execution.from_cli(args)
     settings = job.settings
-    if settings.n_images < 3 or settings.image_workers < 0 or settings.image_retries < 0:
+    if settings.n_images < 3 or job.image_workers < 0 or settings.image_retries < 0:
         raise ValueError("n_images must be >=3 and worker/retry counts non-negative")
     if not job.validate_only and job.calculator is None and job.factory is None:
         raise ValueError("a calculator or factory is required unless --validate-only is set")
@@ -619,8 +617,6 @@ def execute(args, *, prepared=None, symbol_loader=None):
     # A prebuilt chain supplies calculator parameters even with advanced CLI flags.
     parameters, factory_kwargs = _calculator_inputs(run.config or settings)
     metadata = _metadata(job, run, options, parameters, factory_kwargs, require_stress, checks)
-    if run.phonons:
-        metadata.update(release=run.config.release, endpoint_evaluation_policy="fixed_per_stage")
     _write_preflight(workdir, run, metadata)
     if job.validate_only:
         print(f"[OK] PhoNEB preflight passed: {workdir / 'phoneb_run_preflight.json'}")
@@ -628,18 +624,19 @@ def execute(args, *, prepared=None, symbol_loader=None):
 
     load_symbol = _load_symbol if symbol_loader is None else symbol_loader
     factory = _image_factory(job, parameters, factory_kwargs, load_symbol)
-    if not run.phonons:
+    if run.phonons:
+        # Release stages own their calculators and use the prepared run directory.
+        workdir = run.config.workdir
+        executor = _executor(job, workdir, parameters, factory_kwargs, require_stress)
+        summary = _run_release(run, job, factory, executor, metadata)
+    else:
         _attach_calculators(run, workdir, factory, require_stress, metadata)
         if job.static_endpoints is not None:
             return _static_endpoints(job.static_endpoints, run.images, workdir, metadata, require_stress)
-
-    output_dir = run.config.workdir if run.phonons else workdir
-    executor = _executor(job, output_dir, parameters, factory_kwargs, require_stress)
-    if run.phonons:
-        summary = _run_release(run, job, factory, executor, metadata)
-    else:
+        executor = _executor(job, workdir, parameters, factory_kwargs, require_stress)
         summary = _run_band(run, job, workdir, options, executor, metadata)
-    _write_summary(output_dir, job, summary)
+
+    _write_summary(workdir, job, summary)
     return summary
 
 
