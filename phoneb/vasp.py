@@ -541,6 +541,7 @@ def make_ase_vasp_factory(
         calculator.lock_input_contract(image, source)
         return calculator
 
+    factory.requires_directory = True
     return factory
 
 

@@ -79,6 +79,7 @@ def make_ase_calculator_factory(
             pass
         return instance
 
+    factory.requires_directory = True
     return factory
 
 
@@ -152,6 +153,17 @@ def get_backend_spec(name: str) -> BackendSpec:
     raise ValueError(f"unknown PhoNEB backend {name!r}; choose one of: {choices}")
 
 
+def _attach(images, factory, workdir):
+    """Materialize one calculator per image, optionally in private directories."""
+    if workdir is not None:
+        attach_image_calculators(images, workdir=workdir, factory=factory)
+        return
+    if getattr(factory, "requires_directory", False) is True:
+        raise ValueError("this calculator factory requires a workdir for image directories")
+    for index, image in enumerate(images):
+        image.calc = factory(index, image, None)
+
+
 def attach_image_calculators(
     images: list[Atoms],
     *,
@@ -211,6 +223,7 @@ def make_ase_lammps_factory(
         # prefixes and fail before the executable is launched.
         return LAMMPS(label="lammps", **params)
 
+    factory.requires_directory = root is None and "tmp_dir" not in supplied
     return factory
 
 
@@ -323,6 +336,7 @@ def make_ase_cp2k_factory(
 
         return EphemeralCP2K()
 
+    factory.requires_directory = True
     return factory
 
 
@@ -464,6 +478,7 @@ def make_ase_abinit_factory(
             calculator.phoneb_pseudopotential_manifest = str(manifest_path)
         return calculator
 
+    factory.requires_directory = True
     return factory
 
 

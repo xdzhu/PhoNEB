@@ -246,6 +246,7 @@ def make_ase_espresso_factory(
             calculator.phoneb_pseudopotential_report = pseudo_report
         return calculator
 
+    factory.requires_directory = True
     return factory
 
 

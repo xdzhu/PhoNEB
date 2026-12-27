@@ -155,22 +155,7 @@ def _run_config(path: str, *, full_summary: bool = False, strict: bool = False) 
     """Execute the packaged material runner from an explicit reviewed config."""
 
     config = RunConfig.from_file(path)
-    calculator = config.calculator
-    if set(calculator) - {"kind", "symbol", "parameters", "command", "factory_kwargs"}:
-        raise ValueError("calculator contains unsupported fields")
-    kind = calculator.get("kind")
-    symbol = calculator.get("symbol")
-    if (kind not in {"ase_class", "factory"} or not isinstance(symbol, str)
-            or ":" not in symbol or not all(symbol.split(":", 1))):
-        raise ValueError("calculator.kind must be ase_class or factory, with an explicit module:attribute symbol")
-    command = calculator.get("command")
-    if command is not None and not isinstance(command, str):
-        raise ValueError("calculator.command must be a string")
-    if config.backend != "ase" and not (command and command.strip()):
-        raise ValueError("named DFT backends require an explicit calculator.command")
-    factory_kwargs = calculator.get("factory_kwargs", {})
-    if set(factory_kwargs) & {"parameters", "command"}:
-        raise ValueError("factory_kwargs must not override parameters or command")
+    config.validate_execution()
     from .material_runner import execute_config
 
     summary = execute_config(prepare(config), source=Path(path).resolve(), full_summary=full_summary)

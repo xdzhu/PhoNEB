@@ -8,18 +8,10 @@ from pathlib import Path
 
 import numpy as np
 
-from .band import CellBoundary, PhoNEB
-from .phonons import _subspace
-
-
-def attach(images, factory, workdir):
-    """In-memory factories get None. File-based calculations use isolated directories."""
-    if workdir is None:
-        for index, image in enumerate(images):
-            image.calc = factory(index, image, None)
-    else:
-        from .backends import attach_image_calculators
-        attach_image_calculators(images, workdir=workdir, factory=factory)
+from .backends import _attach as attach
+from .band import PhoNEB
+from .config import PreparedRun, check_fresh_run, resolve_climb
+from .phonons import prepare_stages
 
 
 @dataclass
@@ -36,31 +28,74 @@ class Result:
     stages: tuple = ()
     bands: tuple = ()
 
+    @classmethod
+    def from_stages(cls, rows, bands):
+        """Present the last stage as the final band, retaining the full series."""
+        last = rows[-1]
+        boundary = {k: last[k] for k in ("cell", "fixed_axes", "allow_tilt", "cell_rank")}
+        start, end = last["endpoints_eV"]
+        return cls(bands[-1], last["forward_eV"], end - start,
+                   last["converged"], last["climb_active"], boundary,
+                   stages=tuple(rows), bands=tuple(bands))
+
+    def summary(self) -> str:
+        """Format stored results only. Energies are per simulation cell."""
+        status = "converged" if self.converged else "not converged"
+        ci = "active" if self.climb_active else "inactive"
+        lines = [
+            f"PhoNEB {status} | CI {ci} | eV per cell",
+            f"Forward {self.barrier_eV:.6f} | Reverse {self.reverse_eV:.6f}",
+        ]
+        if self.stages:
+            lines.append("Stage  Modes       Internal rank  Cell rank  Endpoint added    Forward       Drop")
+            for i, row in enumerate(self.stages):
+                modes = "all" if row["selected"] is None else str(row["selected"])
+                drop = row["drop_eV"]
+                change = "--" if drop is None else f"{drop:+.6f}"
+                lines.append(
+                    f"{i:>5}  {modes:<10}  {row['internal_rank']:>12}  {row['cell_rank']:>9}  "
+                    f"{str(row['endpoint_completed']):>14}  {row['forward_eV']:>9.6f}  {change:>9}"
+                )
+        return "\n".join(lines)
+
     @property
     def reverse_eV(self):
         return self.barrier_eV - self.reaction_eV
 
 
-def resolve_climb(climb, after):
-    if climb is not None and type(climb) is not bool:
-        raise ValueError("climb must be boolean")
-    if after is not None:
-        if type(after) is not int or after < 0:
-            raise ValueError("climb_after must be a non-negative integer")
-        if climb is False:
-            raise ValueError("climb=False conflicts with climb_after")
-        return True
-    return bool(climb)
+def _solve(run, *, fmax, climb, use_optimizer_energies=False, **options):
+    """Evaluate the final forces once and apply the same CI gate in both interfaces."""
+    from .core import run_vcneb
+
+    band, optimizer = run_vcneb(run.images, fmax=fmax, climb=climb, **options)
+    # Preserve 0.1's evaluation order for stateful calculators. The CLI reports
+    # the last optimizer energies, Python reports the final force evaluation.
+    energies = band.barrier() if use_optimizer_energies else None
+    gradient = -band.get_forces()
+    reached = band.converged(gradient, fmax)
+    forward, reaction = energies if energies is not None else band.barrier()
+    result = Result(
+        band.evaluated_snapshot_images(), forward, reaction,
+        reached and (not climb or band.climb), bool(band.climb),
+        run.boundary_record, band, optimizer,
+    )
+    return result, reached, band.gradient_norm(gradient)
 
 
 def relax(images, *, cell, fixed_axes=None, allow_tilt=False, pressure_gpa=0.,
           calculator_factory=None, workdir=None, climb=None, climb_after=None,
           reference=None, modes=None, selected=None, complete_endpoint=False,
           degeneracy_cm1=0.1, fmax=0.10, steps=300, **kwargs):
-    """Optimize a band with attached calculators or a factory(index, atoms, directory)."""
-    from .core import run_vcneb
+    """Optimize a band with attached calculators or a factory(index, atoms, directory).
+
+    As in 0.1, passing a factory explicitly replaces the images' calculators.
+    Omit it to keep the calculators already attached to the images.
+    """
     climb = resolve_climb(climb, climb_after)
-    boundary = CellBoundary.from_images(images, cell, fixed_axes, allow_tilt, pressure_gpa)
+    run = PreparedRun.from_images(
+        images, cell=cell, fixed_axes=fixed_axes, allow_tilt=allow_tilt, pressure_gpa=pressure_gpa,
+    )
+    boundary = run.boundary
     opts = boundary.solver_options(
         images, kwargs, reference=reference, modes=modes, selected=selected,
         complete_endpoint=complete_endpoint, degeneracy_cm1=degeneracy_cm1)
@@ -70,22 +105,19 @@ def relax(images, *, cell, fixed_axes=None, allow_tilt=False, pressure_gpa=0.,
         raise ValueError("provide positive steps and fmax")
     folder = None if workdir is None else Path(workdir)
     if folder is not None:
-        from .config import check_fresh_run
         check_fresh_run(folder)
         folder.mkdir(parents=True, exist_ok=True)
     if calculator_factory is not None:
         attach(images, calculator_factory, folder)
     opts.setdefault("logfile", folder / "phoneb.opt.log" if folder else None)
     opts.setdefault("trajectory", folder / "phoneb.traj" if folder else None)
-    band, opt = run_vcneb(images, **opts, pressure_gpa=pressure_gpa, climb=climb,
-                          climb_after=climb_after, fmax=fmax, steps=steps,
-                          _band_factory=partial(PhoNEB._from_options, boundary))
-    ok = band.converged(-band.get_forces(), fmax)
-    boundary.validate(band.images)
-    forward, reaction = band.barrier()
-    return Result(band.evaluated_snapshot_images(), forward, reaction,
-                  ok and (not climb or band.climb), bool(band.climb),
-                  boundary.report(), band, opt)
+    result, _, _ = _solve(
+        run, **opts, pressure_gpa=pressure_gpa, climb=climb, climb_after=climb_after,
+        fmax=fmax, steps=steps,
+        _band_factory=partial(PhoNEB._from_options, boundary),
+    )
+    boundary.validate(result.band.images)
+    return result
 
 
 def release(images, reference, modes, stages, *, cell, calculator_factory, fixed_axes=None,
@@ -98,7 +130,6 @@ def release(images, reference, modes, stages, *, cell, calculator_factory, fixed
     (image_index, atoms, directory), where directory is None for in-memory runs.
     """
     if workdir is not None:
-        from .config import check_fresh_run
         check_fresh_run(Path(workdir))
     rows, bands = _release(
         images, reference, modes, stages, cell=cell, calculator_factory=calculator_factory,
@@ -106,50 +137,7 @@ def release(images, reference, modes, stages, *, cell, calculator_factory, fixed
         workdir=workdir, pressure_gpa=pressure_gpa, k=k, cell_scale=cell_scale,
         fmax=fmax, steps=steps, pre_fmax=pre_fmax, pre_steps=pre_steps,
         maxstep=maxstep, image_executor=image_executor, degeneracy_cm1=degeneracy_cm1)
-    last = rows[-1]
-    boundary = {k: last[k] for k in ("cell", "fixed_axes", "allow_tilt", "cell_rank")}
-    return Result(bands[-1], last["forward_eV"], float(np.diff(last["endpoints_eV"])[0]),
-                  last["converged"], last["climb_active"], boundary,
-                  stages=tuple(rows), bands=tuple(bands))
-
-
-def prepare_stages(images, reference, modes, stages, boundary, complete_endpoint, degeneracy_cm1):
-    """Validate all stage selections before any calculator can be created."""
-    from .continuous_projection import continuous_reference_coordinates
-
-    if len(images) < 3 or len(reference) != modes.n_atoms:
-        raise ValueError("need matching reference modes and a band with an interior")
-    if not stages or not isinstance(complete_endpoint, bool):
-        raise ValueError("provide a non-empty stage list and boolean complete_endpoint")
-    continuous_reference_coordinates(images, reference)
-    if any(not np.allclose(a.get_masses(), reference.get_masses(), rtol=1e-4, atol=1e-6)
-           for a in images) or not np.allclose(reference.get_masses(), modes.masses_amu, rtol=1e-4, atol=1e-6):
-        raise ValueError("image, mode and reference masses must agree")
-    prepared, prev = [], set()
-    for i, stage in enumerate(stages):
-        if isinstance(stage, str):
-            if stage != "all":
-                raise ValueError('the only named stage is "all"')
-            stage = None
-        if stage is not None and not isinstance(stage, (list, tuple, np.ndarray)):
-            raise ValueError("each stage must be a list of mode indices or 'all'")
-        if stage is None:
-            if i != len(stages)-1:
-                raise ValueError("full release must come last")
-            options = boundary.options(len(reference))
-            info = dict(selected=None, internal_rank=3*len(reference)-3,
-                        **boundary.report(), endpoint_completed=False)
-        else:
-            options, info = _subspace(
-                images, reference, modes, stage, boundary,
-                complete_endpoint=complete_endpoint, degeneracy_cm1=degeneracy_cm1)
-            new = set(info["selected"])
-            if prepared and not prev < new:
-                raise ValueError("stage selections must be strictly nested")
-            prev = new
-        prepared.append((options, info))
-
-    return prepared
+    return Result.from_stages(rows, bands)
 
 
 def _release(images, reference, modes, stages, *, calculator_factory,
@@ -163,7 +151,10 @@ def _release(images, reference, modes, stages, *, calculator_factory,
     stages = list(stages)
     if not stages or not np.isfinite([pre_fmax, fmax, maxstep]).all() or min(fmax, pre_fmax, maxstep) <= 0:
         raise ValueError("provide stages and positive finite optimizer tolerances")
-    boundary = CellBoundary.from_images(images, cell, fixed_axes, allow_tilt, pressure_gpa)
+    run = PreparedRun.from_images(
+        images, cell=cell, fixed_axes=fixed_axes, allow_tilt=allow_tilt, pressure_gpa=pressure_gpa,
+    )
+    boundary = run.boundary
     if len(images) < 3:
         raise ValueError("provide cell policy and a band with an interior")
     prepared = prepare_stages(images, reference, modes, stages, boundary,
@@ -215,21 +206,27 @@ def execute_stages(images, reference, prepared, boundary, *, calculator_factory,
         seed = chain.evaluated_snapshot_images()
         boundary.validate(seed)
         continuous_reference_coordinates(seed, reference)
-        h = chain.enthalpies
-        peak = int(np.argmax(h))
-        if h[peak] <= max(h[0], h[-1]):
-            raise RuntimeError(f"stage {i} has no interior barrier above both endpoints")
-        if records and not np.allclose(h[[0,-1]], records[0]["endpoints_eV"], rtol=0, atol=1e-5):
-            raise RuntimeError("endpoint enthalpies changed across release stages")
-        barrier = float(h[peak]-h[0])
-        drop = records[-1]["forward_eV"] - barrier if records else None
-        record = dict(**info, converged=True, climb_active=bool(chain.climb), peak_index=peak,
-                      forward_eV=barrier, reverse_eV=float(h[peak]-h[-1]),
-                      drop_eV=drop, endpoints_eV=h[[0,-1]].tolist(), steps=counts,
-                      ci_fmax_eV_A=force, enthalpies_eV=h.tolist())
+        record = _stage_record(i, info, chain, force, counts, records)
         if folder:
             write(folder / "final.traj", seed)
             (folder / "summary.json").write_text(json.dumps(record, indent=2, allow_nan=False))
         records.append(record)
         bands.append(seed)
     return records, bands
+
+
+def _stage_record(i, info, chain, force, counts, records):
+    previous = records[-1] if records else None
+    first_endpoints = records[0]["endpoints_eV"] if records else None
+    h = chain.enthalpies
+    peak = int(np.argmax(h))
+    if h[peak] <= max(h[0], h[-1]):
+        raise RuntimeError(f"stage {i} has no interior barrier above both endpoints")
+    if previous is not None and not np.allclose(h[[0,-1]], first_endpoints, rtol=0, atol=1e-5):
+        raise RuntimeError("endpoint enthalpies changed across release stages")
+    barrier = float(h[peak]-h[0])
+    drop = previous["forward_eV"] - barrier if previous is not None else None
+    return dict(**info, converged=True, climb_active=bool(chain.climb), peak_index=peak,
+                  forward_eV=barrier, reverse_eV=float(h[peak]-h[-1]),
+                  drop_eV=drop, endpoints_eV=h[[0,-1]].tolist(), steps=counts,
+                  ci_fmax_eV_A=force, enthalpies_eV=h.tolist())

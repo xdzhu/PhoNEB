@@ -290,4 +290,5 @@ def make_ase_abacus_factory(
             )
         return calculator
 
+    factory.requires_directory = True
     return factory

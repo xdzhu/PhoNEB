@@ -150,6 +150,16 @@ class GammaModes:
         object.__setattr__(self, "frequencies_cm1", frequencies.copy())
         object.__setattr__(self, "eigenvectors", vectors.copy())
 
+    @staticmethod
+    def from_phonopy_npz(path, *, reference):
+        """Read a PhoNEB Phonopy export using the reference atom order and masses.
+
+        The archive contains no atom identities. Verify the reference ordering
+        against the phonon calculation before loading the modes.
+        """
+        pairs = load_phonopy_gamma_eigenpairs(path)
+        return gamma_modes_from_phonopy_eigenpairs(pairs, reference.get_masses())
+
     @property
     def n_atoms(self) -> int:
         return len(self.masses_amu)
@@ -483,6 +493,53 @@ def _mode_groups(modes, groups, tol):
     return result
 
 
+def prepare_stages(images, reference, modes, stages, boundary, complete_endpoint, degeneracy_cm1):
+    """Validate all stage selections before any calculator can be created."""
+    from .continuous_projection import continuous_reference_coordinates
+
+    if len(images) < 3 or len(reference) != modes.n_atoms:
+        raise ValueError("need matching reference modes and a band with an interior")
+    if not stages or not isinstance(complete_endpoint, bool):
+        raise ValueError("provide a non-empty stage list and boolean complete_endpoint")
+    chart = continuous_reference_coordinates(images, reference)
+    if any(not np.allclose(a.get_masses(), reference.get_masses(), rtol=1e-4, atol=1e-6)
+           for a in images) or not np.allclose(reference.get_masses(), modes.masses_amu, rtol=1e-4, atol=1e-6):
+        raise ValueError("image, mode and reference masses must agree")
+    prepared, prev = [], set()
+    for i, stage in enumerate(stages):
+        if isinstance(stage, str):
+            if stage != "all":
+                raise ValueError('the only named stage is "all"')
+            stage = None
+        if stage is not None and not isinstance(stage, (list, tuple, np.ndarray)):
+            raise ValueError("each stage must be a list of mode indices or 'all'")
+        if stage is None:
+            if i != len(stages)-1:
+                raise ValueError("full release must come last")
+            options = boundary.options(len(reference))
+            info = dict(selected=None, internal_rank=3*len(reference)-3,
+                        **boundary.report(), endpoint_completed=False)
+        else:
+            # The tolerances above compare to the reference. Also retain the
+            # direct mass check against the mode basis for restricted stages.
+            if not prepared and any(
+                not np.allclose(a.get_masses(), modes.masses_amu, rtol=1e-4, atol=1e-6)
+                for a in images
+            ):
+                raise ValueError("phonon, reference and image masses must agree")
+            options, info = _selected_basis(
+                chart["displacements_A"], reference, images[0].cell.array, modes, stage,
+                boundary, complete_endpoint, degeneracy_cm1,
+            )
+            new = set(info["selected"])
+            if prepared and not prev < new:
+                raise ValueError("stage selections must be strictly nested")
+            prev = new
+        prepared.append((options, info))
+
+    return prepared
+
+
 def _subspace(images, reference, modes, selected, boundary, *,
               complete_endpoint=False, degeneracy_cm1=0.1):
     """Combine selected Gamma displacements with a fixed mechanical boundary."""
@@ -498,6 +555,14 @@ def _subspace(images, reference, modes, selected, boundary, *,
         raise ValueError("phonon, reference and image masses must agree")
     chart = continuous_reference_coordinates(images, reference)
     initial = images[0].cell.array
+    return _selected_basis(chart["displacements_A"], reference, initial, modes, selected,
+                           boundary, complete_endpoint, degeneracy_cm1)
+
+
+def _selected_basis(displacements, reference, initial, modes, selected, boundary,
+                    complete_endpoint, degeneracy_cm1):
+    """Build one stage from the already registered path in the reference cell."""
+    masses = modes.masses_amu
     selected = list(selected)
     ids = _mode_groups(modes, {"selected": selected} if selected else {}, degeneracy_cm1)
     selected = ids.get("selected", [])
@@ -509,8 +574,7 @@ def _subspace(images, reference, modes, selected, boundary, *,
         raise ValueError("selected optical modes are linearly dependent")
     optical, _ = np.linalg.qr(projected)
     basis = np.column_stack([rigid, optical])
-    u = chart["displacements_A"]
-    delta = ((u[-1] - u[0]) * root).ravel()
+    delta = ((displacements[-1] - displacements[0]) * root).ravel()
     residual = delta - basis @ (basis.T @ delta)
     distance = float(np.linalg.norm(residual))
     added = distance > 1e-10

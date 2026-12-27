@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass, field
+from hashlib import sha256
 import json
 import math
 from pathlib import Path
@@ -14,10 +15,21 @@ from ase.io import read, write
 from .backends import get_backend_spec
 from .path import interpolate, validate_path_geometry
 from .band import CellBoundary, cell_options
-from .workflow import prepare_stages, resolve_climb
 from .epitaxial_boundary import _load_clamped_run_boundary, _validate_clamped_run_options
 from .optimizer_registry import get_optimizer_spec
 from .provenance import endpoint_structure_record
+
+
+def resolve_climb(climb, after):
+    if climb is not None and type(climb) is not bool:
+        raise ValueError("climb must be boolean")
+    if after is not None:
+        if type(after) is not int or after < 0:
+            raise ValueError("climb_after must be a non-negative integer")
+        if climb is False:
+            raise ValueError("climb=False conflicts with climb_after")
+        return True
+    return bool(climb)
 
 
 def _text(value: object, field_name: str) -> str:
@@ -273,6 +285,21 @@ class RunConfig:
         }
         return cls(**values)
 
+    def validate_execution(self) -> None:
+        """Only execution requires a runnable calculator specification."""
+        calculator = self.calculator
+        kind = calculator.get("kind")
+        symbol = calculator.get("symbol")
+        if (kind not in {"ase_class", "factory"} or not isinstance(symbol, str)
+                or ":" not in symbol or not all(symbol.split(":", 1))):
+            raise ValueError("calculator.kind must be ase_class or factory, with an explicit module:attribute symbol")
+        command = calculator.get("command")
+        if self.backend != "ase" and not (command and command.strip()):
+            raise ValueError("named DFT backends require an explicit calculator.command")
+        factory_kwargs = calculator.get("factory_kwargs", {})
+        if set(factory_kwargs) & {"parameters", "command"}:
+            raise ValueError("factory_kwargs must not override parameters or command")
+
     def to_dict(self) -> dict[str, object]:
         result = asdict(self)
         result.pop("cell_mode")
@@ -309,6 +336,10 @@ def check_fresh_run(workdir: Path):
 
 @dataclass
 class PreparedRun:
+    """An effective image chain and its boundary, with optional file provenance.
+
+    In memory, config, report_path and file-based geometry diagnostics are absent.
+    """
     config: RunConfig
     report_path: Path
     initial: object
@@ -319,10 +350,63 @@ class PreparedRun:
     geometry: dict
     phonons: tuple | None = None
 
+    @classmethod
+    def from_images(cls, images, *, cell, fixed_axes=None, allow_tilt=False, pressure_gpa=0.0):
+        """Use the caller's images as-is, without remapping, interpolation or I/O."""
+        boundary = CellBoundary.from_images(images, cell, fixed_axes, allow_tilt, pressure_gpa)
+        return cls(config=None, report_path=None, initial=images[0], final=images[-1],
+                   images=images, boundary=boundary, boundary_record=boundary.report(),
+                   geometry=None)
+
 
 def prepare_run(path: str | Path) -> tuple[RunConfig, Path]:
     config = RunConfig.from_file(path)
     return config, prepare(config).report_path
+
+
+def _endpoint_boundary(initial, final, config, *, allow_tilt, cell_scale):
+    boundary, boundary_record = _load_clamped_run_boundary(
+        [initial, final], reference=config.clamped_plane_reference,
+        allow_tilt=allow_tilt, cell_scale_A=cell_scale,
+    )
+    if boundary is None:
+        boundary = CellBoundary.from_images([initial, final], config.cell, config.fixed_axes,
+                                            config.allow_tilt, config.pressure_gpa)
+        boundary_record = boundary.report()
+    return boundary, boundary_record
+
+
+def _path_geometry(images, config, cell_scale):
+    return validate_path_geometry(
+        images, cell_scale=cell_scale, minimum_distance=config.minimum_distance,
+        maximum_deformation=config.maximum_deformation,
+        minimum_endpoint_separation=config.minimum_endpoint_separation,
+    )
+
+
+def _interpolate(initial, final, config, *, align_cells):
+    return interpolate(
+        initial,
+        final,
+        config.n_images,
+        align_cells=align_cells,
+        mic=config.mic,
+        cell_interpolation=config.cell_interpolation,
+        mapping=None if config.mapping == "identity" else "auto",
+        align_translation=config.align_translation,
+        minimum_distance=config.minimum_distance,
+        maximum_deformation=config.maximum_deformation,
+    )
+
+
+def _same_chain(saved_images, images):
+    return len(saved_images) == len(images) and all(
+        old.get_chemical_symbols() == new.get_chemical_symbols()
+        and np.array_equal(old.pbc, new.pbc)
+        and np.allclose(old.cell.array, new.cell.array, atol=1e-12, rtol=0.0)
+        and np.allclose(old.positions, new.positions, atol=1e-12, rtol=0.0)
+        for old, new in zip(saved_images, images)
+    )
 
 
 def prepare(config: RunConfig) -> PreparedRun:
@@ -336,42 +420,22 @@ def prepare(config: RunConfig) -> PreparedRun:
         raise ValueError("identity mapping requires identical endpoint atom order/species")
     if sorted(initial_symbols) != sorted(final_symbols):
         raise ValueError("endpoint compositions differ; automatic mapping cannot reconcile them")
-    boundary, boundary_record = _load_clamped_run_boundary(
-        [initial, final], reference=config.clamped_plane_reference,
-        allow_tilt=config.clamped_allow_tilt, cell_scale_A=config.cell_scale_A,
+    boundary, boundary_record = _endpoint_boundary(
+        initial, final, config, allow_tilt=config.clamped_allow_tilt, cell_scale=config.cell_scale_A,
     )
-    if boundary is None:
-        boundary = CellBoundary.from_images([initial, final], config.cell, config.fixed_axes,
-                                            config.allow_tilt, config.pressure_gpa)
-        boundary_record = boundary.report()
-    images = interpolate(
-        initial,
-        final,
-        config.n_images,
-        align_cells=config.align_cells,
-        mic=config.mic,
-        cell_interpolation=config.cell_interpolation,
-        mapping=None if config.mapping == "identity" else "auto",
-        align_translation=config.align_translation,
-        minimum_distance=config.minimum_distance,
-        maximum_deformation=config.maximum_deformation,
-    )
+    images = _interpolate(initial, final, config, align_cells=config.align_cells)
     if isinstance(boundary, CellBoundary):
         boundary.validate(images)
     else:
         boundary.validate_images(images)
-    geometry = validate_path_geometry(
-        images, cell_scale=config.cell_scale_A, minimum_distance=config.minimum_distance,
-        maximum_deformation=config.maximum_deformation,
-        minimum_endpoint_separation=config.minimum_endpoint_separation,
-    )
+    geometry = _path_geometry(images, config, config.cell_scale_A)
     phonons = None
     if config.release:
-        from .phonons import load_phonopy_gamma_eigenpairs, gamma_modes_from_phonopy_eigenpairs
+        from .phonons import GammaModes, prepare_stages
+
         spec = config.release
         reference = read(spec["reference"])
-        modes = gamma_modes_from_phonopy_eigenpairs(
-            load_phonopy_gamma_eigenpairs(spec["phonopy_npz"]), reference.get_masses())
+        modes = GammaModes.from_phonopy_npz(spec["phonopy_npz"], reference=reference)
         stages = prepare_stages(images, reference, modes, spec["stages"], boundary,
                                 spec.get("complete_endpoint", False), 0.1)
         phonons = reference, stages
@@ -391,32 +455,28 @@ def prepare(config: RunConfig) -> PreparedRun:
     }
     if phonons:
         report["release_reference"] = endpoint_structure_record(reference)
-        from hashlib import sha256
         report["release_frequencies_cm1"] = modes.frequencies_cm1.tolist()
         report["release_modes_sha256"] = sha256(modes.eigenvectors.tobytes()).hexdigest()
         report["release_stages"] = [info for _, info in stages]
     report_path = config.workdir / "phoneb_preflight.json"
     prepared = PreparedRun(config, report_path, initial, final, images, boundary, boundary_record, geometry, phonons)
+    _save_prepared(trajectory, report_path, images, report)
+    return prepared
+
+
+def _save_prepared(trajectory, report_path, images, report):
     if trajectory.exists() or report_path.exists():
         if not trajectory.is_file() or not report_path.is_file():
             raise FileExistsError("prepared workdir is incomplete; refusing to overwrite it")
         previous = json.loads(report_path.read_text(encoding="utf-8"))
         saved_images = read(trajectory, index=":")
-        same_chain = len(saved_images) == len(images) and all(
-            old.get_chemical_symbols() == new.get_chemical_symbols()
-            and np.array_equal(old.pbc, new.pbc)
-            and np.allclose(old.cell.array, new.cell.array, atol=1e-12, rtol=0.0)
-            and np.allclose(old.positions, new.positions, atol=1e-12, rtol=0.0)
-            for old, new in zip(saved_images, images)
-        )
-        if previous != report or not same_chain:
+        if previous != report or not _same_chain(saved_images, images):
             raise FileExistsError("prepared path or preflight differs; choose a new workdir")
-        return prepared
+        return
     write(trajectory, images)
     temporary = report_path.with_suffix(".json.tmp")
     temporary.write_text(json.dumps(report, indent=2, sort_keys=True) + "\n", encoding="utf-8")
     temporary.replace(report_path)
-    return prepared
 
 
 __all__ = ["RunConfig", "prepare", "prepare_run", "PreparedRun"]
